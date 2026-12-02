@@ -16,6 +16,7 @@ import {
   History,
   LogOut,
   ShieldAlert,
+  Percent,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import toast from 'react-hot-toast';
@@ -47,6 +48,7 @@ export function AdminSidebar() {
         { name: 'Categories', href: '/admin/categories', icon: FolderTree },
         { name: 'Enrolments', href: '/admin/enrolments', icon: UserCheck },
         { name: 'Payments', href: '/admin/payments', icon: CreditCard },
+        { name: 'Discounts', href: '/admin/discounts', icon: Percent },
       ],
     },
     {

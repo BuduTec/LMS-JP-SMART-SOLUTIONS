@@ -1,0 +1,302 @@
+'use server';
+
+import { createClient, createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
+import { SEEDED_COURSES } from '@/lib/constants';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+
+export type DiscountType = 'percentage' | 'fixed';
+export type DiscountAppliesTo = 'all' | 'course';
+
+export interface DiscountCodeRow {
+  id: string;
+  code: string;
+  discount_type: DiscountType;
+  value: number;
+  applies_to: DiscountAppliesTo;
+  course_id: string | null;
+  max_uses: number | null;
+  used_count: number;
+  valid_from: string | null;
+  valid_until: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DiscountValidation {
+  valid: boolean;
+  code: string;
+  discountType: DiscountType;
+  value: number;
+  originalAmount: number;
+  discountAmount: number;
+  amount: number;
+  courseId: string;
+  discountCodeId: string;
+}
+
+function normaliseCode(raw: string | null | undefined): string {
+  return (raw || '').toUpperCase().replace(/\s+/g, '');
+}
+
+/**
+ * Resolve a course price: SEEDED_COURSES first, then the courses DB table.
+ * Returns null when the course cannot be found or has no price.
+ */
+async function resolveCoursePrice(courseId: string): Promise<{
+  price: number;
+  currency: string;
+} | null> {
+  const seeded = SEEDED_COURSES.find((c) => c.id === courseId || c.slug === courseId);
+  if (seeded && typeof seeded.price === 'number') {
+    return { price: seeded.price, currency: seeded.currency || 'NGN' };
+  }
+
+  const { isConfigured } = getSupabaseConfig();
+  if (!isConfigured) return null;
+
+  try {
+    const adminSupabase = await createAdminClient();
+    const { data: course } = await adminSupabase
+      .from('courses')
+      .select('id, price, currency')
+      .eq('id', courseId)
+      .single();
+    if (course && typeof course.price === 'number') {
+      return { price: course.price, currency: course.currency || 'NGN' };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Validate a discount code for a course, server-side only.
+ * Never trusts a price or discount from the client: the price is resolved
+ * here and the discounted amount is computed here.
+ * Does NOT consume a use — the caller increments used_count only once a
+ * payment is actually created (see initiatePayment).
+ */
+export async function validateDiscountCode(
+  code: string,
+  courseId: string
+): Promise<
+  | { valid: true; code: string; discountType: DiscountType; value: number; originalAmount: number; discountAmount: number; amount: number; courseId: string; discountCodeId: string }
+  | { valid: false; error: string }
+> {
+  const normalised = normaliseCode(code);
+  if (!normalised) {
+    return { valid: false, error: 'Enter a discount code' };
+  }
+  if (!courseId) {
+    return { valid: false, error: 'Course not found' };
+  }
+
+  const { isConfigured } = getSupabaseConfig();
+  if (!isConfigured) {
+    return { valid: false, error: 'Discount codes are not available right now' };
+  }
+
+  // Service-role lookup: discount_codes is admin-only under RLS, and a
+  // student must never be able to read the table directly.
+  let row: DiscountCodeRow | null = null;
+  try {
+    const adminSupabase = await createAdminClient();
+    const { data, error } = await adminSupabase
+      .from('discount_codes')
+      .select('*')
+      .eq('code', normalised)
+      .single();
+    if (error || !data) {
+      return { valid: false, error: 'This discount code is not valid' };
+    }
+    row = data as DiscountCodeRow;
+  } catch {
+    return { valid: false, error: 'Discount code could not be validated' };
+  }
+
+  if (!row.is_active) {
+    return { valid: false, error: 'This discount code is no longer active' };
+  }
+
+  const now = new Date();
+  if (row.valid_from && new Date(row.valid_from) > now) {
+    return { valid: false, error: 'This discount code is not valid yet' };
+  }
+  if (row.valid_until && new Date(row.valid_until) < now) {
+    return { valid: false, error: 'This discount code has expired' };
+  }
+  if (row.max_uses !== null && row.used_count >= row.max_uses) {
+    return { valid: false, error: 'This discount code has reached its usage limit' };
+  }
+  if (row.applies_to === 'course' && row.course_id && row.course_id !== courseId) {
+    // Also allow matching by slug for seeded courses.
+    const seeded = SEEDED_COURSES.find((c) => c.id === courseId || c.slug === courseId);
+    if (!seeded || seeded.id !== row.course_id) {
+      return { valid: false, error: 'This discount code does not apply to this course' };
+    }
+  }
+
+  const resolved = await resolveCoursePrice(courseId);
+  if (!resolved) {
+    return { valid: false, error: 'Course price could not be determined' };
+  }
+
+  const originalAmount = Math.round(resolved.price);
+  let discountAmount: number;
+  if (row.discount_type === 'percentage') {
+    discountAmount = Math.round((originalAmount * Number(row.value)) / 100);
+  } else {
+    discountAmount = Math.min(Math.round(Number(row.value)), originalAmount);
+  }
+  const amount = Math.max(originalAmount - discountAmount, 0);
+
+  return {
+    valid: true,
+    code: row.code,
+    discountType: row.discount_type,
+    value: Number(row.value),
+    originalAmount,
+    discountAmount,
+    amount,
+    courseId,
+    discountCodeId: row.id,
+  };
+}
+
+/** Increment used_count by 1. Called once a payment using the code is created. */
+export async function incrementDiscountCodeUse(discountCodeId: string): Promise<void> {
+  const { isConfigured } = getSupabaseConfig();
+  if (!isConfigured) return;
+  try {
+    const adminSupabase = await createAdminClient();
+    const { data } = await adminSupabase
+      .from('discount_codes')
+      .select('used_count')
+      .eq('id', discountCodeId)
+      .single();
+    if (!data) return;
+    await adminSupabase
+      .from('discount_codes')
+      .update({ used_count: (data.used_count || 0) + 1, updated_at: new Date().toISOString() })
+      .eq('id', discountCodeId);
+  } catch {
+    // Usage counting is best-effort; a failed increment must not block checkout.
+  }
+}
+
+export async function createDiscountCode(formData: FormData) {
+  const code = normaliseCode(formData.get('code') as string);
+  const discountType = (formData.get('discount_type') as string) as DiscountType;
+  const valueRaw = formData.get('value') as string;
+  const appliesTo = (formData.get('applies_to') as string) as DiscountAppliesTo;
+  const courseId = ((formData.get('course_id') as string) || '').trim() || null;
+  const maxUsesRaw = (formData.get('max_uses') as string) || '';
+  const validFromRaw = (formData.get('valid_from') as string) || '';
+  const validUntilRaw = (formData.get('valid_until') as string) || '';
+
+  if (!code) return { error: 'Discount code is required' };
+  if (discountType !== 'percentage' && discountType !== 'fixed') {
+    return { error: 'Choose a discount type (percentage or fixed amount)' };
+  }
+  const value = Number(valueRaw);
+  if (!Number.isFinite(value) || value <= 0) {
+    return { error: 'Discount value must be greater than 0' };
+  }
+  if (discountType === 'percentage' && (value < 1 || value > 100)) {
+    return { error: 'Percentage discount must be between 1 and 100' };
+  }
+  if (appliesTo !== 'all' && appliesTo !== 'course') {
+    return { error: 'Choose whether the code applies to all courses or one course' };
+  }
+  if (appliesTo === 'course' && !courseId) {
+    return { error: 'Choose the course this discount applies to' };
+  }
+
+  let maxUses: number | null = null;
+  if (maxUsesRaw.trim() !== '') {
+    maxUses = Math.floor(Number(maxUsesRaw));
+    if (!Number.isFinite(maxUses) || maxUses < 1) {
+      return { error: 'Max uses must be a whole number of 1 or more' };
+    }
+  }
+
+  let validFrom: string | null = null;
+  let validUntil: string | null = null;
+  if (validFromRaw.trim() !== '') {
+    const d = new Date(validFromRaw);
+    if (Number.isNaN(d.getTime())) return { error: 'Valid-from date is not valid' };
+    validFrom = d.toISOString();
+  }
+  if (validUntilRaw.trim() !== '') {
+    const d = new Date(validUntilRaw);
+    if (Number.isNaN(d.getTime())) return { error: 'Valid-until date is not valid' };
+    validUntil = d.toISOString();
+  }
+  if (validFrom && validUntil && new Date(validFrom) > new Date(validUntil)) {
+    return { error: 'Valid-from must be before valid-until' };
+  }
+
+  const { isConfigured } = getSupabaseConfig();
+  if (!isConfigured) {
+    return { error: 'Database is not configured — discount codes need Supabase' };
+  }
+
+  try {
+    const supabase = await createClient();
+    const { error } = await supabase.from('discount_codes').insert({
+      code,
+      discount_type: discountType,
+      value,
+      applies_to: appliesTo,
+      course_id: appliesTo === 'course' ? courseId : null,
+      max_uses: maxUses,
+      valid_from: validFrom,
+      valid_until: validUntil,
+      is_active: true,
+    });
+    if (error) {
+      if (error.code === '23505') {
+        return { error: `A discount code "${code}" already exists` };
+      }
+      return { error: error.message || 'Could not create the discount code' };
+    }
+  } catch (err: any) {
+    return { error: err?.message || 'Could not create the discount code' };
+  }
+
+  revalidatePath('/admin/discounts');
+  revalidatePath('/admin/dashboard');
+  redirect('/admin/discounts');
+}
+
+export async function toggleDiscountCode(id: string, isActive: boolean) {
+  const { isConfigured } = getSupabaseConfig();
+  if (!isConfigured) return;
+  try {
+    const supabase = await createClient();
+    await supabase
+      .from('discount_codes')
+      .update({ is_active: isActive, updated_at: new Date().toISOString() })
+      .eq('id', id);
+  } catch {
+    // Page revalidation still surfaces the current state.
+  }
+  revalidatePath('/admin/discounts');
+  revalidatePath('/admin/dashboard');
+}
+
+export async function deleteDiscountCode(id: string) {
+  const { isConfigured } = getSupabaseConfig();
+  if (!isConfigured) return;
+  try {
+    const supabase = await createClient();
+    await supabase.from('discount_codes').delete().eq('id', id);
+  } catch {
+    // Page revalidation still surfaces the current state.
+  }
+  revalidatePath('/admin/discounts');
+  revalidatePath('/admin/dashboard');
+}

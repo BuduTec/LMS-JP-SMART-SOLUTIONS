@@ -5,6 +5,8 @@ export type PaymentStatus = 'pending' | 'successful' | 'failed' | 'refunded';
 export type SubmissionStatus = 'submitted' | 'reviewed' | 'approved' | 'revision_requested';
 export type DifficultyLevel = 'beginner' | 'intermediate' | 'advanced';
 export type QuestionType = 'multiple_choice' | 'true_false' | 'multiple_answer';
+export type DiscountType = 'percentage' | 'fixed';
+export type DiscountAppliesTo = 'all' | 'course';
 
 export interface Profile {
   id: string;
@@ -128,12 +130,31 @@ export interface Payment {
   amount: number;
   currency: string;
   status: PaymentStatus;
+  discount_code?: string | null;
+  discount_amount?: number | null;
   metadata: Record<string, unknown> | null;
   verified_at: string | null;
   created_at: string;
   updated_at: string;
   course?: Course;
   student?: Profile;
+}
+
+export interface DiscountCode {
+  id: string;
+  code: string;
+  discount_type: DiscountType;
+  value: number;
+  applies_to: DiscountAppliesTo;
+  course_id: string | null;
+  max_uses: number | null;
+  used_count: number;
+  valid_from: string | null;
+  valid_until: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  course?: Course;
 }
 
 export interface LessonProgress {

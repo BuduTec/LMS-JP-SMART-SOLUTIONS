@@ -3,8 +3,9 @@
 import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
 import { SEEDED_COURSES } from '@/lib/constants';
 import { revalidatePath } from 'next/cache';
+import { validateDiscountCode, incrementDiscountCodeUse } from './discount';
 
-export async function initiatePayment(courseId: string) {
+export async function initiatePayment(courseId: string, discountCode?: string) {
   const { isConfigured } = getSupabaseConfig();
   const supabase = await createClient();
 
@@ -14,6 +15,18 @@ export async function initiatePayment(courseId: string) {
     user = data.user;
   } catch {
     user = null;
+  }
+
+  // A discount code is always re-validated server-side here; the amount the
+  // client shows is never trusted. On failure no payment is created.
+  let discount: Awaited<ReturnType<typeof validateDiscountCode>> | null = null;
+  const trimmedCode = (discountCode || '').trim();
+  if (trimmedCode) {
+    const validation = await validateDiscountCode(trimmedCode, courseId);
+    if (!validation.valid) {
+      return { error: validation.error };
+    }
+    discount = validation;
   }
 
   const seededCourse = SEEDED_COURSES.find((c) => c.id === courseId || c.slug === courseId);
@@ -27,12 +40,19 @@ export async function initiatePayment(courseId: string) {
       price: 75000,
       currency: 'NGN',
     };
+    const amount = discount ? discount.amount : (course.price ?? 75000);
+    if (discount) {
+      // The enrolment is granted in this branch, so the code use is consumed.
+      await incrementDiscountCodeUse(discount.discountCodeId);
+    }
     return {
       reference: `${reference}__${course.id}`,
-      amount: course.price ?? 75000,
+      amount,
       currency: course.currency || 'NGN',
       publicKey: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '',
       email: user?.email || 'student@jpsmartsolutions.com',
+      discountCode: discount ? discount.code : null,
+      discountAmount: discount ? discount.discountAmount : null,
     };
   }
 
@@ -47,7 +67,7 @@ export async function initiatePayment(courseId: string) {
     return { error: 'Course not found' };
   }
 
-  const amount = course.price ?? 50000;
+  const amount = discount ? discount.amount : (course.price ?? 50000);
 
   // 2. Create pending payment record
   const { error: paymentError } = await supabase
@@ -59,6 +79,8 @@ export async function initiatePayment(courseId: string) {
       amount,
       currency: course.currency || 'NGN',
       status: 'pending',
+      discount_code: discount ? discount.code : null,
+      discount_amount: discount ? discount.discountAmount : null,
       metadata: {
         user_email: user.email,
         course_title: course.title,
@@ -71,12 +93,18 @@ export async function initiatePayment(courseId: string) {
     return { error: paymentError.message };
   }
 
+  if (discount) {
+    await incrementDiscountCodeUse(discount.discountCodeId);
+  }
+
   return {
     reference,
     amount,
     currency: course.currency || 'NGN',
     publicKey: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '',
     email: user.email,
+    discountCode: discount ? discount.code : null,
+    discountAmount: discount ? discount.discountAmount : null,
   };
 }
 
