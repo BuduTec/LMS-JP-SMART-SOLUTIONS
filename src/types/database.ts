@@ -218,6 +218,62 @@ export type Database = {
           },
         ]
       }
+      discount_codes: {
+        Row: {
+          applies_to: string
+          code: string
+          course_id: string | null
+          created_at: string
+          discount_type: string
+          id: string
+          is_active: boolean
+          max_uses: number | null
+          updated_at: string
+          used_count: number
+          valid_from: string | null
+          valid_until: string | null
+          value: number
+        }
+        Insert: {
+          applies_to?: string
+          code: string
+          course_id?: string | null
+          created_at?: string
+          discount_type: string
+          id?: string
+          is_active?: boolean
+          max_uses?: number | null
+          updated_at?: string
+          used_count?: number
+          valid_from?: string | null
+          valid_until?: string | null
+          value: number
+        }
+        Update: {
+          applies_to?: string
+          code?: string
+          course_id?: string | null
+          created_at?: string
+          discount_type?: string
+          id?: string
+          is_active?: boolean
+          max_uses?: number | null
+          updated_at?: string
+          used_count?: number
+          valid_from?: string | null
+          valid_until?: string | null
+          value?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "discount_codes_course_id_fkey"
+            columns: ["course_id"]
+            isOneToOne: false
+            referencedRelation: "courses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       enrolments: {
         Row: {
           course_id: string
@@ -275,6 +331,8 @@ export type Database = {
           course_id: string
           created_at: string
           currency: string
+          discount_amount: number | null
+          discount_code: string | null
           id: string
           metadata: Json | null
           payment_reference: string
@@ -289,6 +347,8 @@ export type Database = {
           course_id: string
           created_at?: string
           currency?: string
+          discount_amount?: number | null
+          discount_code?: string | null
           id?: string
           metadata?: Json | null
           payment_reference: string
@@ -303,6 +363,8 @@ export type Database = {
           course_id?: string
           created_at?: string
           currency?: string
+          discount_amount?: number | null
+          discount_code?: string | null
           id?: string
           metadata?: Json | null
           payment_reference?: string

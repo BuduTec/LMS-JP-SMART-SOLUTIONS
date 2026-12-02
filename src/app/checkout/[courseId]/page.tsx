@@ -4,10 +4,11 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { initiatePayment } from '@/actions/payment';
+import { validateDiscountCode } from '@/actions/discount';
 import { formatCurrency } from '@/lib/utils';
 import { SEEDED_COURSES } from '@/lib/constants';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
-import { CheckCircle2, Lock, CreditCard } from 'lucide-react';
+import { CheckCircle2, Lock, CreditCard, Percent } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 declare global {
@@ -61,6 +62,46 @@ export default function CheckoutPage() {
   );
   const [loading, setLoading] = useState(!initialSeeded);
   const [initiating, setInitiating] = useState(false);
+  const [discountInput, setDiscountInput] = useState('');
+  const [applyingDiscount, setApplyingDiscount] = useState(false);
+  const [appliedDiscount, setAppliedDiscount] = useState<{
+    code: string;
+    discountType: string;
+    value: number;
+    originalAmount: number;
+    discountAmount: number;
+    amount: number;
+  } | null>(null);
+
+  const handleApplyDiscount = async () => {
+    const code = discountInput.trim();
+    if (!code) {
+      toast.error('Enter a discount code');
+      return;
+    }
+    setApplyingDiscount(true);
+    try {
+      // Server-side validation only — the price shown here is display only;
+      // initiatePayment re-validates and the server amount is what is charged.
+      const result = await validateDiscountCode(code, courseId);
+      if (!result.valid) {
+        toast.error(result.error);
+        setAppliedDiscount(null);
+        return;
+      }
+      setAppliedDiscount(result);
+      toast.success(`Discount applied: ${result.code}`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not apply the discount code');
+    } finally {
+      setApplyingDiscount(false);
+    }
+  };
+
+  const handleRemoveDiscount = () => {
+    setAppliedDiscount(null);
+    setDiscountInput('');
+  };
 
   useEffect(() => {
     let active = true;
@@ -90,7 +131,7 @@ export default function CheckoutPage() {
   const handlePaystackPayment = async () => {
     setInitiating(true);
     try {
-      const initResult = await initiatePayment(courseId);
+      const initResult = await initiatePayment(courseId, appliedDiscount?.code);
 
       if (initResult.error || !initResult.reference) {
         toast.error(initResult.error || 'Failed to initialize payment transaction');
@@ -183,20 +224,47 @@ export default function CheckoutPage() {
               </div>
 
               <div className="space-y-2 text-xs text-jpdark/80">
-                <div className="flex justify-between">
-                  <span>Course Tuition</span>
-                  <span className="font-semibold">
-                    {formatCurrency(course?.price, course?.currency)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>VAT & Processing Fee</span>
-                  <span className="font-semibold text-emerald-600">Free (0.00)</span>
-                </div>
-                <div className="pt-3 border-t border-[#EAF0F6] flex justify-between text-sm font-extrabold text-jpdark">
-                  <span>Total Due</span>
-                  <span>{formatCurrency(course?.price, course?.currency)}</span>
-                </div>
+                {appliedDiscount ? (
+                  <>
+                    <div className="flex justify-between">
+                      <span>Original Price</span>
+                      <span className="font-semibold">
+                        {formatCurrency(appliedDiscount.originalAmount, course?.currency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Discount ({appliedDiscount.code})</span>
+                      <span className="font-semibold text-emerald-600">
+                        -{formatCurrency(appliedDiscount.discountAmount, course?.currency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>VAT & Processing Fee</span>
+                      <span className="font-semibold text-emerald-600">Free (0.00)</span>
+                    </div>
+                    <div className="pt-3 border-t border-[#EAF0F6] flex justify-between text-sm font-extrabold text-jpdark">
+                      <span>Total to Pay</span>
+                      <span>{formatCurrency(appliedDiscount.amount, course?.currency)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex justify-between">
+                      <span>Course Tuition</span>
+                      <span className="font-semibold">
+                        {formatCurrency(course?.price, course?.currency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>VAT & Processing Fee</span>
+                      <span className="font-semibold text-emerald-600">Free (0.00)</span>
+                    </div>
+                    <div className="pt-3 border-t border-[#EAF0F6] flex justify-between text-sm font-extrabold text-jpdark">
+                      <span>Total Due</span>
+                      <span>{formatCurrency(course?.price, course?.currency)}</span>
+                    </div>
+                  </>
+                )}
               </div>
             </CardContent>
           </Card>
@@ -238,6 +306,47 @@ export default function CheckoutPage() {
                 </div>
               </div>
 
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-jpdark">
+                  <Percent className="h-3.5 w-3.5 text-jpblue" />
+                  <span>Discount Code</span>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={discountInput}
+                    onChange={(e) => setDiscountInput(e.target.value.toUpperCase())}
+                    placeholder="Enter code"
+                    disabled={!!appliedDiscount || applyingDiscount}
+                    className="flex-1 min-w-0 h-11 px-3.5 rounded-xl border border-slate-200 text-sm uppercase"
+                  />
+                  {appliedDiscount ? (
+                    <button
+                      type="button"
+                      onClick={handleRemoveDiscount}
+                      className="btn-outline text-xs py-2 px-4 font-bold shrink-0"
+                    >
+                      Remove
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleApplyDiscount}
+                      disabled={applyingDiscount}
+                      className="btn-primary text-xs py-2 px-4 font-bold shrink-0"
+                    >
+                      {applyingDiscount ? 'Checking...' : 'Apply'}
+                    </button>
+                  )}
+                </div>
+                {appliedDiscount && (
+                  <p className="text-[11px] text-emerald-600 font-semibold">
+                    Code {appliedDiscount.code} applied — you save{' '}
+                    {formatCurrency(appliedDiscount.discountAmount, course?.currency)}.
+                  </p>
+                )}
+              </div>
+
               <button
                 onClick={handlePaystackPayment}
                 disabled={initiating || loading}
@@ -247,7 +356,10 @@ export default function CheckoutPage() {
                 <span>
                   {initiating
                     ? 'Connecting to Gateway...'
-                    : `Pay ${formatCurrency(course?.price, course?.currency)}`}
+                    : `Pay ${formatCurrency(
+                        appliedDiscount ? appliedDiscount.amount : course?.price,
+                        course?.currency
+                      )}`}
                 </span>
               </button>
 
