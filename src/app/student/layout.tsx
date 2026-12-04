@@ -19,7 +19,7 @@ export default async function StudentLayout({
   // Fetch platform settings to check if certificates are enabled
   const { data: settings } = await supabase
     .from('platform_settings')
-    .select('certificates_enabled')
+    .select('certificates_enabled, communities_enabled, announcements_enabled')
     .single();
 
   // Fetch the caller's role: the "Switch to Admin Console" link is shown
@@ -36,6 +36,8 @@ export default async function StudentLayout({
     <div className="min-h-screen flex bg-jplight/50">
       <StudentSidebar
         certificatesEnabled={settings?.certificates_enabled ?? false}
+        communitiesEnabled={settings?.communities_enabled ?? false}
+        announcementsEnabled={settings?.announcements_enabled ?? true}
         showAdminLink={showAdminLink}
       />
       <div className="flex-1 flex flex-col overflow-x-hidden min-w-0">

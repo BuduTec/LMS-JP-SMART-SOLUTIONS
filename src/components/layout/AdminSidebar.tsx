@@ -19,6 +19,9 @@ import {
   Percent,
   Menu,
   X,
+  Megaphone,
+  MessagesSquare,
+  Bell,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import toast from 'react-hot-toast';
@@ -60,6 +63,9 @@ export function AdminSidebar() {
       title: 'Academics & Quality',
       items: [
         { name: 'Assessments', href: '/admin/assessments', icon: CheckCircle2 },
+        { name: 'Announcements', href: '/admin/announcements', icon: Megaphone },
+        { name: 'Communities', href: '/admin/communities', icon: MessagesSquare },
+        { name: 'Notifications', href: '/admin/notifications', icon: Bell },
       ],
     },
     {

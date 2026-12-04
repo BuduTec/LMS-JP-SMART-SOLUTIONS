@@ -14,6 +14,8 @@ import {
   Bell,
   Menu,
   X,
+  Megaphone,
+  MessagesSquare,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useRouter } from 'next/navigation';
@@ -21,10 +23,12 @@ import toast from 'react-hot-toast';
 
 interface StudentSidebarProps {
   certificatesEnabled?: boolean;
+  communitiesEnabled?: boolean;
+  announcementsEnabled?: boolean;
   showAdminLink?: boolean;
 }
 
-export function StudentSidebar({ certificatesEnabled = false, showAdminLink = false }: StudentSidebarProps) {
+export function StudentSidebar({ certificatesEnabled = false, communitiesEnabled = false, announcementsEnabled = true, showAdminLink = false }: StudentSidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const supabase = createClient();
@@ -43,6 +47,12 @@ export function StudentSidebar({ certificatesEnabled = false, showAdminLink = fa
     { name: 'Dashboard', href: '/student/dashboard', icon: LayoutDashboard },
     { name: 'My Courses', href: '/student/courses', icon: BookOpen },
     { name: 'Assessments', href: '/student/assessments', icon: CheckCircle2 },
+    ...(announcementsEnabled
+      ? [{ name: 'Announcements', href: '/student/announcements', icon: Megaphone }]
+      : []),
+    ...(communitiesEnabled
+      ? [{ name: 'Communities', href: '/student/communities', icon: MessagesSquare }]
+      : []),
     ...(certificatesEnabled
       ? [{ name: 'Certificates', href: '/student/certificates', icon: Award }]
       : []),
