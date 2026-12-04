@@ -225,5 +225,5 @@ export async function updatePassword(prevState: any, formData?: FormData) {
     return { error: error.message };
   }
 
-  redirect('/student/dashboard');
+  return { success: 'Password updated successfully.' };
 }
