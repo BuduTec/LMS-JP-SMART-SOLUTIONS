@@ -1,4 +1,4 @@
-import { createServerClient } from '@supabase/ssr';
+import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { type NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 
@@ -18,15 +18,26 @@ export async function GET(request: NextRequest) {
     const supabaseAnonKey =
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Indsb3hndHlxd2t0eWtzZ3FpaXR1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3MzA1MDg4MDAsImV4cCI6MjA0NjA4NDgwMH0.placeholder-anon-key';
+    // Cookies set by exchangeCodeForSession must be attached to the redirect
+    // response. In a route handler, request.cookies.set() only mutates the
+    // in-memory request object and never reaches the browser, so the session
+    // is established server-side but the browser never receives it and the
+    // middleware then redirects back to /login with no session.
+    const cookiesToSetOnResponse: Array<{
+      name: string;
+      value: string;
+      options?: Parameters<NextResponse['cookies']['set']>[2];
+    }> = [];
     const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
       cookies: {
         getAll() {
           return request.cookies.getAll();
         },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value)
-          );
+        setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
+          cookiesToSet.forEach(({ name, value, options }) => {
+            request.cookies.set(name, value);
+            cookiesToSetOnResponse.push({ name, value, options });
+          });
         },
       },
     });
@@ -66,7 +77,11 @@ export async function GET(request: NextRequest) {
         // Profile creation is best-effort here; the session itself is valid
         // and the student area only requires an authenticated user.
       }
-      return NextResponse.redirect(new URL(next, requestUrl.origin));
+      const response = NextResponse.redirect(new URL(next, requestUrl.origin));
+      cookiesToSetOnResponse.forEach(({ name, value, options }) =>
+        response.cookies.set(name, value, options)
+      );
+      return response;
     }
   }
 
