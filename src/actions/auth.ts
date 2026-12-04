@@ -195,9 +195,14 @@ export async function resetPassword(prevState: any, formData: FormData) {
   return { success: 'Password reset link sent! Please check your email inbox.' };
 }
 
-export async function updatePassword(prevState: any, formData: FormData) {
-  const password = formData.get('password') as string;
-  const confirmPassword = formData.get('confirmPassword') as string;
+export async function updatePassword(prevState: any, formData?: FormData) {
+  // The account page passes this action directly to <form action={...}>,
+  // so React calls it with only the FormData as the first argument and
+  // formData (2nd param) is undefined. Normalise so it also keeps working
+  // via useActionState(prevState, formData).
+  const fd = formData ?? (prevState as FormData);
+  const password = fd.get('password') as string;
+  const confirmPassword = fd.get('confirmPassword') as string;
 
   if (!password || password.length < 6) {
     return { error: 'Password must be at least 6 characters' };

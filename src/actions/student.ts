@@ -67,10 +67,15 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
   return { success: true };
 }
 
-export async function updateProfile(prevState: any, formData: FormData) {
-  const fullName = formData.get('fullName') as string;
-  const phone = formData.get('phone') as string;
-  const bio = formData.get('bio') as string;
+export async function updateProfile(prevState: any, formData?: FormData) {
+  // The account page passes this action directly to <form action={...}>,
+  // so React calls it with only the FormData as the first argument and
+  // formData (2nd param) is undefined. Normalise so it also keeps working
+  // via useActionState(prevState, formData).
+  const fd = formData ?? (prevState as FormData);
+  const fullName = fd.get('fullName') as string;
+  const phone = fd.get('phone') as string;
+  const bio = fd.get('bio') as string;
 
   const supabase = await createClient();
   const {
