@@ -1,5 +1,5 @@
 export type UserRole = 'student' | 'instructor' | 'admin' | 'super_admin';
-export type CourseStatus = 'draft' | 'published' | 'archived';
+export type CourseStatus = 'draft' | 'coming_soon' | 'published' | 'archived';
 export type LessonType = 'video' | 'text' | 'pdf' | 'resource' | 'live_class' | 'quiz';
 export type PaymentStatus = 'pending' | 'successful' | 'failed' | 'refunded';
 export type SubmissionStatus = 'submitted' | 'reviewed' | 'approved' | 'revision_requested';
@@ -84,6 +84,8 @@ export interface Lesson {
   type: LessonType;
   content: string | null;
   video_cf_uid: string | null;
+  video_provider: string;
+  video_status: string;
   video_duration_seconds: number | null;
   is_preview: boolean;
   is_published: boolean;
@@ -158,7 +160,6 @@ export interface DiscountCode {
 }
 
 export interface LessonProgress {
-  id: string;
   student_id: string;
   lesson_id: string;
   course_id: string;

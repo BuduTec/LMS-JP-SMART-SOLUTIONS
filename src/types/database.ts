@@ -517,6 +517,8 @@ export type Database = {
           updated_at: string
           video_cf_uid: string | null
           video_duration_seconds: number | null
+          video_provider: string
+          video_status: string
           youtube_url: string | null
         }
         Insert: {
@@ -538,6 +540,8 @@ export type Database = {
           updated_at?: string
           video_cf_uid?: string | null
           video_duration_seconds?: number | null
+          video_provider?: string
+          video_status?: string
           youtube_url?: string | null
         }
         Update: {
@@ -559,6 +563,8 @@ export type Database = {
           updated_at?: string
           video_cf_uid?: string | null
           video_duration_seconds?: number | null
+          video_provider?: string
+          video_status?: string
           youtube_url?: string | null
         }
         Relationships: [
@@ -581,7 +587,7 @@ export type Database = {
       lesson_progress: {
         Row: {
           completed: boolean
-          completed_at: string
+          completed_at: string | null
           course_id: string | null
           created_at: string
           last_position_seconds: number | null
@@ -592,7 +598,7 @@ export type Database = {
         }
         Insert: {
           completed?: boolean
-          completed_at?: string
+          completed_at?: string | null
           course_id?: string | null
           created_at?: string
           last_position_seconds?: number | null
@@ -603,7 +609,7 @@ export type Database = {
         }
         Update: {
           completed?: boolean
-          completed_at?: string
+          completed_at?: string | null
           course_id?: string | null
           created_at?: string
           last_position_seconds?: number | null
