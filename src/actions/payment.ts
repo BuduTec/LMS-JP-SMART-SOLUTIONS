@@ -1,8 +1,9 @@
 'use server';
 
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
+import { createClient, createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { validateDiscountCode, incrementDiscountCodeUse } from './discount';
+import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
 
 // Paystack keys required for checkout. There is NO simulated payment path
 // in this file (audit C1, fixed 4 Dec 2026): without the keys the actions
@@ -110,11 +111,11 @@ export async function initiatePayment(courseId: string, discountCode?: string) {
   };
 }
 
-export async function verifyPayment(reference: string, fallbackCourseId?: string) {
-  // `fallbackCourseId` is kept for signature compatibility with the
-  // checkout verify page. It is deliberately IGNORED for success: no
-  // enrolment is ever granted from a client-supplied course id — only a
-  // payment row verified against Paystack can enrol a student.
+export async function verifyPayment(reference: string) {
+  // No course id is accepted from the caller: enrolment is granted only
+  // for the course on the payment row, after a real Paystack verification
+  // (audit CRITICAL, fixed 4 Dec 2026 — the old `fallbackCourseId` came
+  // straight from the verify page's URL query params).
 
   // getSupabaseConfig() throws when Supabase is unconfigured (fail-closed).
   getSupabaseConfig();
@@ -141,7 +142,9 @@ export async function verifyPayment(reference: string, fallbackCourseId?: string
   // 1. Find payment record
   const { data: payment, error: paymentError } = await supabase
     .from('payments')
-    .select('id, student_id, course_id, amount, status, course:courses(title)')
+    .select(
+      'id, student_id, course_id, amount, currency, discount_amount, status, course:courses(title, price, currency)'
+    )
     .eq('payment_reference', reference)
     .single();
 
@@ -158,8 +161,16 @@ export async function verifyPayment(reference: string, fallbackCourseId?: string
     .single();
   const isAdmin = profile?.role === 'admin' || profile?.role === 'super_admin';
   if (payment.student_id !== user.id && !isAdmin) {
-    return { error: 'This payment does not belong to you.' };
+    // Same message as "not found": the reference is unguessable, and a
+    // distinct error would let anyone probe which references exist.
+    return { error: 'Payment transaction reference not found' };
   }
+
+  // Writes below use the admin client: there is no RLS policy letting a
+  // student update a payment to 'successful' or insert an enrolment (that
+  // would let anyone enrol for free), so the service role is the only
+  // writer of successful payments — and only after real verification.
+  const adminSupabase = await createAdminClient();
 
   // If already verified, return success (idempotent)
   if (payment.status === 'successful') {
@@ -170,6 +181,8 @@ export async function verifyPayment(reference: string, fallbackCourseId?: string
   // On any failure (network, non-200, non-success status) the payment is
   // marked failed and the student is NOT enrolled.
   let isVerified = false;
+  let verifiedAmountMinor: number | null = null;
+  let verifiedCurrency: string | null = null;
   try {
     const response = await fetch(
       `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
@@ -184,13 +197,15 @@ export async function verifyPayment(reference: string, fallbackCourseId?: string
 
     if (data.status && data.data?.status === 'success') {
       isVerified = true;
+      verifiedAmountMinor = data.data.amount;
+      verifiedCurrency = data.data.currency;
     }
   } catch (err) {
     console.error('Paystack verification error:', err);
   }
 
   if (!isVerified) {
-    await supabase
+    await adminSupabase
       .from('payments')
       .update({ status: 'failed' })
       .eq('id', payment.id);
@@ -198,8 +213,47 @@ export async function verifyPayment(reference: string, fallbackCourseId?: string
     return { error: 'Payment could not be verified by Paystack' };
   }
 
+  // 2b. Amount + currency check (audit HIGH): the amount Paystack actually
+  // charged and the amount on the payment row must both equal the course
+  // price (less any discount on the row), in the course's currency. A
+  // forged pending payment (wrong amount, wrong course) can never enrol.
+  const courseRow = payment.course as unknown as {
+    title?: string;
+    price?: number | null;
+    currency?: string | null;
+  } | null;
+  const expected = expectedPaymentAmount(
+    { price: courseRow?.price ?? null, currency: courseRow?.currency ?? null },
+    payment.discount_amount
+  );
+  const amountMatches =
+    verifiedAmountMinor !== null &&
+    minorUnitsEqual(verifiedAmountMinor, payment.amount) &&
+    minorUnitsEqual(verifiedAmountMinor, expected.amount);
+  const currencyMatches =
+    verifiedCurrency !== null &&
+    verifiedCurrency === payment.currency &&
+    payment.currency === expected.currency;
+  if (!amountMatches || !currencyMatches) {
+    console.error('Payment amount/currency mismatch for reference:', reference, {
+      verifiedAmountMinor,
+      verifiedCurrency,
+      rowAmount: payment.amount,
+      rowCurrency: payment.currency,
+      expected,
+    });
+    await adminSupabase
+      .from('payments')
+      .update({ status: 'failed' })
+      .eq('id', payment.id);
+    return {
+      error:
+        'The payment amount does not match this course price. Please contact support.',
+    };
+  }
+
   // 3. Update payment status
-  await supabase
+  await adminSupabase
     .from('payments')
     .update({
       status: 'successful',
@@ -210,7 +264,7 @@ export async function verifyPayment(reference: string, fallbackCourseId?: string
 
   // 4. Create enrolment (idempotent upsert — safe if the webhook already
   // created it)
-  await supabase.from('enrolments').upsert(
+  await adminSupabase.from('enrolments').upsert(
     {
       student_id: payment.student_id,
       course_id: payment.course_id,
@@ -221,10 +275,8 @@ export async function verifyPayment(reference: string, fallbackCourseId?: string
   );
 
   // 5. Create notification for student
-  const courseTitle =
-    (payment.course as unknown as { title?: string } | null)?.title ??
-    'Your course';
-  await supabase.from('notifications').insert({
+  const courseTitle = courseRow?.title ?? 'Your course';
+  await adminSupabase.from('notifications').insert({
     user_id: payment.student_id,
     title: 'Enrolment confirmed',
     message: `Your payment for ${courseTitle} was verified and your enrolment is active.`,
