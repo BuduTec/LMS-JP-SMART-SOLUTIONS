@@ -1,7 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { getStoreCategories } from '@/lib/admin-store';
+import { createClient } from '@/lib/supabase/server';
 import { createCourse } from '@/actions/admin';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -11,16 +10,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { ArrowLeft, Save } from 'lucide-react';
 
 export default async function NewCoursePage() {
-  const { isConfigured } = getSupabaseConfig();
-  let categories = getStoreCategories();
-
-  if (isConfigured) {
-    const supabase = await createClient();
-    const { data: dbCategories } = await supabase.from('categories').select('*').order('sort_order');
-    if (dbCategories && dbCategories.length > 0) {
-      categories = dbCategories;
-    }
-  }
+  const supabase = await createClient();
+  const { data: dbCategories } = await supabase.from('categories').select('*').order('sort_order');
+  const categories = dbCategories || [];
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -84,14 +76,39 @@ export default async function NewCoursePage() {
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="price">Tuition Fee (NGN)</Label>
+                <Label htmlFor="price">Tuition Fee</Label>
                 <Input
                   id="price"
                   name="price"
                   type="number"
                   step="1000"
-                  placeholder="e.g. 75000"
+                  placeholder="e.g. 150"
                 />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="currency">Currency</Label>
+                <select
+                  id="currency"
+                  name="currency"
+                  defaultValue="USD"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold"
+                >
+                  <option value="USD">USD ($)</option>
+                  <option value="NGN">NGN (₦)</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="durationText">Duration</Label>
+                <Input id="durationText" name="durationText" placeholder="e.g. 12 days" />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="instructorName">Instructor Name</Label>
+                <Input id="instructorName" name="instructorName" placeholder="e.g. JP Smart Solutions" />
               </div>
             </div>
 

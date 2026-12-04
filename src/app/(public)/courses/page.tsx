@@ -2,7 +2,6 @@ import React from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { CourseCard } from '@/components/CourseCard';
 import { COURSE_CATEGORIES } from '@/lib/constants';
-import { getStoreCourses } from '@/lib/admin-store';
 import { Course } from '@/types';
 import Link from 'next/link';
 import { Search, BookOpen } from 'lucide-react';
@@ -53,17 +52,9 @@ export default async function CoursesPage({ searchParams }: CoursesPageProps) {
     courses = [];
   }
 
-  if (courses.length === 0) {
-    courses = getStoreCourses().filter((c) => {
-      const matchesCat = !category || c.category?.slug === category;
-      const matchesQ =
-        !q ||
-        q.trim() === '' ||
-        c.title.toLowerCase().includes(q.trim().toLowerCase()) ||
-        (c.short_description || '').toLowerCase().includes(q.trim().toLowerCase());
-      return matchesCat && matchesQ;
-    });
-  }
+  // Database only (Phase 1): no seeded-course fallback. An empty catalogue
+  // shows the honest empty state until the first real course is published.
+  // RLS (courses_public_published) already limits this to published courses.
 
   return (
     <div className="py-12 space-y-10">

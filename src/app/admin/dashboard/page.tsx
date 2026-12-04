@@ -1,7 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { getAdminDashboardMetrics } from '@/lib/admin-store';
+import { createClient } from '@/lib/supabase/server';
 import {
   Users,
   BookOpen,
@@ -12,84 +11,72 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { formatCurrency, formatDate } from '@/lib/utils';
 
 export default async function AdminDashboardOverviewPage() {
-  const { isConfigured } = getSupabaseConfig();
-  const fallback = getAdminDashboardMetrics();
+  // Database only (Phase 1): no fake metrics. Every figure starts at zero
+  // and is replaced only by a real count from the database.
+  const supabase = await createClient();
 
-  let totalStudents = fallback.totalStudents;
-  let activeStudents = fallback.activeStudents;
-  let totalCourses = fallback.totalCourses;
-  let publishedCourses = fallback.publishedCourses;
-  let totalEnrolments = fallback.totalEnrolments;
-  let totalRevenue = fallback.totalRevenue;
-  let recentPayments: any[] = fallback.recentPayments;
-  let recentStudents: any[] = fallback.recentStudents;
+  const { count: totalStudents } = await supabase
+    .from('profiles')
+    .select('id', { count: 'exact', head: true })
+    .eq('role', 'student');
 
-  if (isConfigured) {
-    const supabase = await createClient();
+  const { count: activeStudents } = await supabase
+    .from('profiles')
+    .select('id', { count: 'exact', head: true })
+    .eq('role', 'student')
+    .eq('is_active', true);
 
-    const { count: dbTotalStudents } = await supabase
-      .from('profiles')
-      .select('id', { count: 'exact', head: true })
-      .eq('role', 'student');
+  const { count: totalCourses } = await supabase
+    .from('courses')
+    .select('id', { count: 'exact', head: true });
 
-    const { count: dbActiveStudents } = await supabase
-      .from('profiles')
-      .select('id', { count: 'exact', head: true })
-      .eq('role', 'student')
-      .eq('is_active', true);
+  const { count: publishedCourses } = await supabase
+    .from('courses')
+    .select('id', { count: 'exact', head: true })
+    .eq('status', 'published');
 
-    const { count: dbTotalCourses } = await supabase
-      .from('courses')
-      .select('id', { count: 'exact', head: true });
+  const { count: totalEnrolments } = await supabase
+    .from('enrolments')
+    .select('id', { count: 'exact', head: true })
+    .eq('is_active', true);
 
-    const { count: dbPublishedCourses } = await supabase
-      .from('courses')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'published');
+  // Revenue is split per currency — NGN and USD payments must never be
+  // added into one total.
+  const { data: payments } = await supabase
+    .from('payments')
+    .select('amount, currency, status')
+    .eq('status', 'successful');
+  const revenueNgn = (payments || [])
+    .filter((p) => (p.currency || 'NGN') === 'NGN')
+    .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const revenueUsd = (payments || [])
+    .filter((p) => p.currency === 'USD')
+    .reduce((sum, p) => sum + Number(p.amount || 0), 0);
 
-    const { count: dbTotalEnrolments } = await supabase
-      .from('enrolments')
-      .select('id', { count: 'exact', head: true })
-      .eq('is_active', true);
+  const { data: dbRecentPayments } = await supabase
+    .from('payments')
+    .select(`
+      id,
+      payment_reference,
+      amount,
+      currency,
+      status,
+      created_at,
+      student:profiles(full_name, email),
+      course:courses(title)
+    `)
+    .order('created_at', { ascending: false })
+    .limit(5);
 
-    const { data: payments } = await supabase
-      .from('payments')
-      .select('amount, status')
-      .eq('status', 'successful');
+  const { data: dbRecentStudents } = await supabase
+    .from('profiles')
+    .select('id, full_name, email, created_at, is_active')
+    .eq('role', 'student')
+    .order('created_at', { ascending: false })
+    .limit(5);
 
-    const { data: dbRecentPayments } = await supabase
-      .from('payments')
-      .select(`
-        id,
-        payment_reference,
-        amount,
-        currency,
-        status,
-        created_at,
-        student:profiles(full_name, email),
-        course:courses(title)
-      `)
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    const { data: dbRecentStudents } = await supabase
-      .from('profiles')
-      .select('id, full_name, email, created_at, is_active')
-      .eq('role', 'student')
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    if ((dbTotalCourses ?? 0) > 0) {
-      totalStudents = dbTotalStudents || 0;
-      activeStudents = dbActiveStudents || 0;
-      totalCourses = dbTotalCourses || 0;
-      publishedCourses = dbPublishedCourses || 0;
-      totalEnrolments = dbTotalEnrolments || 0;
-      totalRevenue = (payments || []).reduce((sum, p) => sum + Number(p.amount || 0), 0);
-      recentPayments = dbRecentPayments || [];
-      recentStudents = dbRecentStudents || [];
-    }
-  }
+  const recentPayments = dbRecentPayments || [];
+  const recentStudents = dbRecentStudents || [];
 
   return (
     <div className="space-y-8">
@@ -98,7 +85,7 @@ export default async function AdminDashboardOverviewPage() {
         <div>
           <h1 className="text-2xl font-extrabold text-jpdark tracking-tight">Executive Dashboard</h1>
           <p className="text-xs sm:text-sm text-jpmuted mt-0.5">
-            Real-time academy performance, enrolment activity, and verified financial revenue.
+            Real-time academy performance, enrolment activity, and revenue from recorded payments.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -165,15 +152,17 @@ export default async function AdminDashboardOverviewPage() {
         <Card className="border border-slate-200">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-bold uppercase tracking-wider text-jpmuted">
-              Verified Revenue
+              Revenue
             </CardTitle>
             <CreditCard className="h-4 w-4 text-amber-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl sm:text-3xl font-extrabold text-jpdark truncate">
-              {formatCurrency(totalRevenue, 'NGN')}
+              {formatCurrency(revenueNgn, 'NGN')}
             </div>
-            <p className="text-[11px] text-jpmuted mt-1">Paystack confirmed</p>
+            <p className="text-[11px] text-jpmuted mt-1">
+              {revenueUsd > 0 ? `${formatCurrency(revenueUsd, 'USD')} in USD · ` : ''}Successful payments only
+            </p>
           </CardContent>
         </Card>
       </div>

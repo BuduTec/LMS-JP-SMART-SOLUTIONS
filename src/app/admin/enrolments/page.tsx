@@ -1,6 +1,5 @@
 import React from 'react';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { getStoreEnrolments, getStoreStudents, getStoreCourses } from '@/lib/admin-store';
+import { createClient } from '@/lib/supabase/server';
 import { formatDate } from '@/lib/utils';
 import { createManualEnrolment } from '@/actions/admin';
 import { Plus } from 'lucide-react';
@@ -10,36 +9,29 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 export default async function AdminEnrolmentsPage() {
-  const { isConfigured } = getSupabaseConfig();
-  let enrolments: any[] = getStoreEnrolments();
-  let students: any[] = getStoreStudents();
-  let courses: any[] = getStoreCourses();
+  const supabase = await createClient();
 
-  if (isConfigured) {
-    const supabase = await createClient();
+  const { data: dbEnrolments } = await supabase
+    .from('enrolments')
+    .select(`
+      *,
+      student:profiles(id, full_name, email),
+      course:courses(id, title)
+    `)
+    .order('enrolled_at', { ascending: false });
 
-    const { data: dbEnrolments } = await supabase
-      .from('enrolments')
-      .select(`
-        *,
-        student:profiles(id, full_name, email),
-        course:courses(id, title)
-      `)
-      .order('enrolled_at', { ascending: false });
+  const { data: dbStudents } = await supabase
+    .from('profiles')
+    .select('id, full_name, email')
+    .eq('role', 'student');
 
-    const { data: dbStudents } = await supabase
-      .from('profiles')
-      .select('id, full_name, email')
-      .eq('role', 'student');
+  const { data: dbCourses } = await supabase
+    .from('courses')
+    .select('id, title');
 
-    const { data: dbCourses } = await supabase
-      .from('courses')
-      .select('id, title');
-
-    if (dbEnrolments && dbEnrolments.length > 0) enrolments = dbEnrolments;
-    if (dbStudents && dbStudents.length > 0) students = dbStudents;
-    if (dbCourses && dbCourses.length > 0) courses = dbCourses;
-  }
+  const enrolments: any[] = dbEnrolments || [];
+  const students: any[] = dbStudents || [];
+  const courses: any[] = dbCourses || [];
 
   async function handleManualSubmit(formData: FormData) {
     'use server';
@@ -122,37 +114,44 @@ export default async function AdminEnrolmentsPage() {
       </Card>
 
       {/* Enrolments Table */}
-      <div className="card-jp overflow-hidden border border-slate-200 bg-white">
-        <table className="w-full text-left text-xs">
-          <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
-            <tr>
-              <th className="p-4 pl-5">Student</th>
-              <th className="p-4">Enrolled Course</th>
-              <th className="p-4">Enrolled Date</th>
-              <th className="p-4">Notes</th>
-              <th className="p-4 text-right pr-5">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {(enrolments || []).map((e: any) => (
-              <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
-                <td className="p-4 pl-5">
-                  <div className="font-bold text-jpdark">{e.student?.full_name || 'Student'}</div>
-                  <div className="text-[11px] text-jpmuted">{e.student?.email}</div>
-                </td>
-                <td className="p-4 font-semibold text-jpdark">{e.course?.title}</td>
-                <td className="p-4 text-jpmuted">{formatDate(e.enrolled_at)}</td>
-                <td className="p-4 text-jpmuted italic">{e.notes || 'Online checkout'}</td>
-                <td className="p-4 text-right pr-5">
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700">
-                    Active
-                  </span>
-                </td>
+      {enrolments.length === 0 ? (
+        <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
+          <p className="text-sm font-bold text-jpdark">No enrolments yet</p>
+          <p className="text-xs text-jpmuted mt-1">Enrolments appear here once a student pays or is granted access.</p>
+        </div>
+      ) : (
+        <div className="card-jp overflow-hidden border border-slate-200 bg-white">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
+              <tr>
+                <th className="p-4 pl-5">Student</th>
+                <th className="p-4">Enrolled Course</th>
+                <th className="p-4">Enrolled Date</th>
+                <th className="p-4">Notes</th>
+                <th className="p-4 text-right pr-5">Status</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(enrolments || []).map((e: any) => (
+                <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
+                  <td className="p-4 pl-5">
+                    <div className="font-bold text-jpdark">{e.student?.full_name || 'Student'}</div>
+                    <div className="text-[11px] text-jpmuted">{e.student?.email}</div>
+                  </td>
+                  <td className="p-4 font-semibold text-jpdark">{e.course?.title}</td>
+                  <td className="p-4 text-jpmuted">{formatDate(e.enrolled_at)}</td>
+                  <td className="p-4 text-jpmuted italic">{e.notes || 'Online checkout'}</td>
+                  <td className="p-4 text-right pr-5">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700">
+                      Active
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

@@ -4,7 +4,6 @@ import { ArrowRight, BookOpen, Award, CheckCircle2, Zap, Sparkles, Users } from 
 import { createPublicClient } from '@/lib/supabase/server';
 import { CourseCard } from '@/components/CourseCard';
 import { COURSE_CATEGORIES, SITE_CONFIG } from '@/lib/constants';
-import { getStoreCourses } from '@/lib/admin-store';
 import { Course } from '@/types';
 
 export const revalidate = 60;
@@ -27,9 +26,9 @@ export default async function HomePage() {
     console.error('[HomePage] Supabase fetch error:', err);
   }
 
-  if (courses.length === 0) {
-    courses = getStoreCourses().filter((c) => c.status === 'published').slice(0, 6);
-  }
+  // Database only (Phase 1): no seeded-course fallback. An empty catalogue
+  // shows the honest empty state until the first real course is published.
+  // RLS (courses_public_published) already limits this to published courses.
 
   return (
     <div className="space-y-20 pb-20">
@@ -90,7 +89,7 @@ export default async function HomePage() {
           <div className="card-jp bg-white p-8 sm:p-10 shadow-jphover border border-[#D9E6F2]">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center divide-y sm:divide-y-0 sm:divide-x divide-[#E1EBF5]">
               <div className="space-y-1">
-                <div className="text-3xl sm:text-4xl font-extrabold text-jpblue">10+</div>
+                <div className="text-3xl sm:text-4xl font-extrabold text-jpblue">5+</div>
                 <div className="text-xs sm:text-sm font-semibold text-jpdark uppercase tracking-wider">
                   Technical Courses
                 </div>
@@ -135,7 +134,7 @@ export default async function HomePage() {
             </p>
           </div>
           <Link href="/courses" className="btn-outline self-start md:self-auto flex items-center gap-2">
-            <span>Explore All 10 Courses</span>
+            <span>Explore All Courses</span>
             <ArrowRight className="h-4 w-4" />
           </Link>
         </div>

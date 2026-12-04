@@ -1,29 +1,26 @@
 import React from 'react';
 import Link from 'next/link';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
+import { createClient } from '@/lib/supabase/server';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { Plus, Percent, Trash2 } from 'lucide-react';
 import { toggleDiscountCode, deleteDiscountCode } from '@/actions/discount';
 import type { DiscountCodeRow } from '@/actions/discount';
 
 export default async function AdminDiscountsPage() {
-  const { isConfigured } = getSupabaseConfig();
   let codes: (DiscountCodeRow & { course?: { title: string } | null })[] = [];
 
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      const { data } = await supabase
-        .from('discount_codes')
-        .select('*, course:courses(title)')
-        .order('created_at', { ascending: false });
-      if (data && data.length > 0) {
-        codes = data as unknown as (DiscountCodeRow & { course?: { title: string } | null })[];
-      }
-    } catch {
-      // Table may not exist yet if the migration has not been applied.
-      codes = [];
+  try {
+    const supabase = await createClient();
+    const { data } = await supabase
+      .from('discount_codes')
+      .select('*, course:courses(title)')
+      .order('created_at', { ascending: false });
+    if (data && data.length > 0) {
+      codes = data as unknown as (DiscountCodeRow & { course?: { title: string } | null })[];
     }
+  } catch {
+    // Table may not exist yet if the migration has not been applied.
+    codes = [];
   }
 
   return (

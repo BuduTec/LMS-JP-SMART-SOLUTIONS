@@ -1,6 +1,5 @@
 import { InstructorSidebar } from '@/components/layout/InstructorSidebar';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { resolveUserRole } from '@/lib/admin-store';
+import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
 
 export default async function InstructorLayout({
@@ -8,37 +7,31 @@ export default async function InstructorLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { isConfigured } = getSupabaseConfig();
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user && isConfigured) {
+  if (!user) {
     redirect('/login?redirect=/instructor/dashboard');
   }
 
-  let displayName = 'Engr. Lead Instructor';
+  // Role comes ONLY from the profiles table, never from the email address.
+  // No profile row, or a non-instructor role, means no instructor access.
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('role, full_name')
+    .eq('id', user.id)
+    .single();
 
-  if (isConfigured && user) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, full_name')
-      .eq('id', user.id)
-      .single();
-
-    const resolvedRole = profile?.role || resolveUserRole(user.email);
-    if (
-      resolvedRole !== 'instructor' &&
-      resolvedRole !== 'admin' &&
-      resolvedRole !== 'super_admin'
-    ) {
-      redirect('/student/dashboard');
-    }
-    displayName = profile?.full_name || user.email || displayName;
-  } else if (user) {
-    displayName = user.user_metadata?.full_name || user.email || displayName;
+  if (
+    profile?.role !== 'instructor' &&
+    profile?.role !== 'admin' &&
+    profile?.role !== 'super_admin'
+  ) {
+    redirect('/student/dashboard');
   }
+  const displayName = profile?.full_name || user.email || 'Instructor';
 
   return (
     <div className="min-h-screen flex bg-jplight/50">

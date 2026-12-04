@@ -1,8 +1,7 @@
 import React from 'react';
 import { notFound, redirect } from 'next/navigation';
 import Link from 'next/link';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { SEEDED_COURSES } from '@/lib/constants';
+import { createClient } from '@/lib/supabase/server';
 import { Course, Module, Lesson, LessonProgress } from '@/types';
 import {
   CheckCircle2,
@@ -26,7 +25,6 @@ export default async function StudentCourseOverviewPage({
   params,
 }: StudentCoursePageProps) {
   const { courseId } = await params;
-  const { isConfigured } = getSupabaseConfig();
   const supabase = await createClient();
 
   const {
@@ -35,24 +33,7 @@ export default async function StudentCourseOverviewPage({
 
   if (!user) redirect('/login');
 
-  const seededCourse = SEEDED_COURSES.find((c) => c.id === courseId || c.slug === courseId);
-
-  if (isConfigured && !seededCourse) {
-    // Verify enrolment
-    const { data: enrolment } = await supabase
-      .from('enrolments')
-      .select('id, is_active')
-      .eq('student_id', user.id)
-      .eq('course_id', courseId)
-      .eq('is_active', true)
-      .single();
-
-    if (!enrolment) {
-      redirect(`/courses`);
-    }
-  }
-
-  // Fetch course structure
+  // Fetch course structure. The URL id may be a UUID or a slug.
   const { data: courseData } = await supabase
     .from('courses')
     .select(`
@@ -78,20 +59,33 @@ export default async function StudentCourseOverviewPage({
         )
       )
     `)
-    .eq('id', courseId)
+    .or(`id.eq.${courseId},slug.eq.${courseId}`)
     .maybeSingle();
 
-  const resolvedCourse = courseData || seededCourse;
-  if (!resolvedCourse) notFound();
+  if (!courseData) notFound();
+  const course = courseData as unknown as Course;
 
-  const course = resolvedCourse as unknown as Course;
+  // Enrolment is verified for EVERY course (audit H2): no seeded-course
+  // exemption. A student without an active enrolment goes back to the
+  // catalogue.
+  const { data: enrolment } = await supabase
+    .from('enrolments')
+    .select('id, is_active')
+    .eq('student_id', user.id)
+    .eq('course_id', course.id)
+    .eq('is_active', true)
+    .single();
+
+  if (!enrolment) {
+    redirect(`/courses`);
+  }
 
   // Fetch user lesson progress
   const { data: progressData } = await supabase
     .from('lesson_progress')
     .select('*')
     .eq('student_id', user.id)
-    .eq('course_id', courseId);
+    .eq('course_id', course.id);
 
   const progressList: LessonProgress[] = (progressData as unknown as LessonProgress[]) || [];
   const completedLessonIds = new Set(
