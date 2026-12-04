@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr';
+import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 
 export type SupabaseConfig = {
@@ -72,14 +73,12 @@ export async function createAdminClient() {
   });
 }
 
-export async function createPublicClient() {
+/**
+ * Public Supabase client for static pages, ISR routes, and API routes.
+ * Does NOT access cookies() so it is safe to run at build time. Kept
+ * synchronous on purpose: the public pages call it without await.
+ */
+export function createPublicClient() {
   const { url, anonKey } = getSupabaseConfig();
-  return createServerClient(url, anonKey, {
-    cookies: {
-      getAll() {
-        return [];
-      },
-      setAll() {},
-    },
-  });
+  return createSupabaseClient(url, anonKey);
 }
