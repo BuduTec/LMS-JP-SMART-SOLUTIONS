@@ -113,5 +113,43 @@ export async function updateSession(request: NextRequest) {
     }
   }
 
+  // Real 404 for invisible course slugs (pen test PT-5, fixed 4 Dec 2026).
+  // WHY the page-level notFound() cannot do this: src/app/loading.tsx and
+  // src/app/(public)/loading.tsx wrap the course page in Suspense
+  // boundaries, so the shell streams with HTTP 200 before the page (or its
+  // generateMetadata) ever evaluates notFound(); the not-found UI then
+  // arrives later via the RSC stream, but the status is already 200.
+  // The decision therefore has to happen before any rendering starts.
+  // The check uses the same user-scoped client as the page, so RLS applies
+  // identically: anonymous visitors and students see published courses only
+  // (unpublished or nonexistent slugs 404), while admins and the course's
+  // own instructor still see the row and pass through to the preview.
+  // On a database error we fail open to the page, whose own notFound()
+  // still renders the not-found UI (with a 200 status in that rare path).
+  const courseSlugMatch = pathname.match(/^\/courses\/([^/]+)$/);
+  if (courseSlugMatch) {
+    const { data: courseRow, error: courseError } = await supabase
+      .from('courses')
+      .select('id')
+      .eq('slug', courseSlugMatch[1])
+      .maybeSingle();
+
+    if (!courseError && !courseRow) {
+      // Rewrite to a path with no route: Next renders the root
+      // not-found.tsx for it with a real 404, while the browser URL stays
+      // on the requested course slug. Middleware runs once per request, so
+      // the rewrite cannot loop. The original query string is preserved
+      // (it carries the RSC marker on client-side navigations).
+      const notFoundUrl = request.nextUrl.clone();
+      notFoundUrl.pathname = '/__not-found__';
+      const notFoundResponse = NextResponse.rewrite(notFoundUrl);
+      // Carry over any session cookies refreshed above.
+      for (const cookie of supabaseResponse.cookies.getAll()) {
+        notFoundResponse.cookies.set(cookie);
+      }
+      return notFoundResponse;
+    }
+  }
+
   return supabaseResponse;
 }
