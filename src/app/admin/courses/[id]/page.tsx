@@ -1,8 +1,7 @@
 import React from 'react';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { getStoreCourseById, getStoreCategories } from '@/lib/admin-store';
+import { createClient } from '@/lib/supabase/server';
 import { Course, Module } from '@/types';
 import { updateCourse } from '@/actions/admin';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
@@ -10,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { ArrowLeft, Save, FileText, Video } from 'lucide-react';
+import { ArrowLeft, Save, BookOpen } from 'lucide-react';
 
 interface EditCoursePageProps {
   params: Promise<{
@@ -20,48 +19,36 @@ interface EditCoursePageProps {
 
 export default async function AdminEditCoursePage({ params }: EditCoursePageProps) {
   const { id } = await params;
-  const { isConfigured } = getSupabaseConfig();
-  let courseData: any = getStoreCourseById(id);
-  let categories = getStoreCategories();
-
-  if (isConfigured) {
-    const supabase = await createClient();
-    const { data: dbCourse } = await supabase
-      .from('courses')
-      .select(`
-        *,
-        modules(
+  const supabase = await createClient();
+  const { data: dbCourse } = await supabase
+    .from('courses')
+    .select(`
+      *,
+      modules(
+        id,
+        title,
+        sort_order,
+        lessons(
           id,
           title,
-          sort_order,
-          lessons(
-            id,
-            title,
-            type,
-            video_cf_uid,
-            sort_order
-          )
+          type,
+          video_cf_uid,
+          sort_order
         )
-      `)
-      .eq('id', id)
-      .maybeSingle();
+      )
+    `)
+    .eq('id', id)
+    .maybeSingle();
 
-    if (dbCourse) {
-      courseData = dbCourse;
-    }
+  if (!dbCourse) notFound();
+  const course = dbCourse as unknown as Course;
+  const modules = ((course.modules || []) as Module[]).sort((a, b) => a.sort_order - b.sort_order);
+  const totalLessons = modules.reduce((n, m) => n + (m.lessons?.length || 0), 0);
 
-    const { data: dbCategories } = await supabase.from('categories').select('*').order('sort_order');
-    if (dbCategories && dbCategories.length > 0) {
-      categories = dbCategories;
-    }
-  }
-
-  if (!courseData) notFound();
-
-  const course = courseData as unknown as Course;
+  const { data: dbCategories } = await supabase.from('categories').select('*').order('sort_order');
+  const categories = dbCategories || [];
 
   const boundUpdate = updateCourse.bind(null, course.id);
-  const modules = ((course.modules || []) as Module[]).sort((a, b) => a.sort_order - b.sort_order);
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
@@ -129,12 +116,47 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="price">Tuition Fee (NGN)</Label>
+                <Label htmlFor="price">Tuition Fee</Label>
                 <Input
                   id="price"
                   name="price"
                   type="number"
                   defaultValue={course.price || ''}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="currency">Currency</Label>
+                <select
+                  id="currency"
+                  name="currency"
+                  defaultValue={course.currency || 'USD'}
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold"
+                >
+                  <option value="USD">USD ($)</option>
+                  <option value="NGN">NGN (₦)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="durationText">Duration</Label>
+                <Input
+                  id="durationText"
+                  name="durationText"
+                  defaultValue={course.duration_text || ''}
+                  placeholder="e.g. 12 days"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="instructorName">Instructor Name</Label>
+                <Input
+                  id="instructorName"
+                  name="instructorName"
+                  defaultValue={course.instructor_name || ''}
+                  placeholder="e.g. JP Smart Solutions"
                 />
               </div>
 
@@ -147,6 +169,7 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
                   className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold"
                 >
                   <option value="draft">Draft</option>
+                  <option value="coming_soon">Coming Soon</option>
                   <option value="published">Published</option>
                   <option value="archived">Archived</option>
                 </select>
@@ -164,43 +187,26 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
       </Card>
 
       {/* Curriculum Manager */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-jpdark">Course Curriculum Modules ({modules.length})</h2>
-        </div>
-
-        <div className="space-y-4">
-          {modules.map((mod, modIdx) => (
-            <Card key={mod.id} className="border border-slate-200 bg-white">
-              <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                <span className="font-bold text-sm text-jpdark">
-                  Module {modIdx + 1}: {mod.title}
-                </span>
-                <span className="text-xs text-jpmuted">
-                  {mod.lessons?.length || 0} lessons
-                </span>
-              </div>
-              <CardContent className="p-4 divide-y divide-slate-100">
-                {(mod.lessons || []).map((lesson: any) => (
-                  <div key={lesson.id} className="py-2.5 flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2">
-                      {lesson.type === 'video' ? (
-                        <Video className="h-4 w-4 text-jpblue" />
-                      ) : (
-                        <FileText className="h-4 w-4 text-jpmuted" />
-                      )}
-                      <span className="font-medium text-jpdark">{lesson.title}</span>
-                    </div>
-                    <span className="text-jpmuted font-mono text-[10px]">
-                      {lesson.video_cf_uid ? `CF: ${lesson.video_cf_uid.substring(0, 8)}...` : 'No video UID'}
-                    </span>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      </div>
+      <Card className="border border-slate-200 bg-white">
+        <CardContent className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <BookOpen className="h-5 w-5 text-jpblue mt-0.5" />
+            <div>
+              <h2 className="text-base font-bold text-jpdark">Course Curriculum</h2>
+              <p className="text-xs text-jpmuted mt-0.5">
+                {modules.length} modules · {totalLessons} lessons. Add, rename, reorder, publish and delete
+                modules and lessons, or duplicate this course as a template.
+              </p>
+            </div>
+          </div>
+          <Link
+            href={`/admin/courses/${course.id}/curriculum`}
+            className="btn-primary text-xs py-2.5 px-5 font-bold whitespace-nowrap"
+          >
+            Manage Curriculum
+          </Link>
+        </CardContent>
+      </Card>
     </div>
   );
 }
