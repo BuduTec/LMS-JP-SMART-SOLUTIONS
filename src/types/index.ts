@@ -52,6 +52,8 @@ export interface Course {
   requirements: string[] | null;
   target_audience: string | null;
   is_featured: boolean;
+  /** Student discussion ("talk") in the course community. Default false. Optional: legacy seeded Course literals predate the column. */
+  talk_enabled?: boolean;
   total_lessons: number;
   total_duration_minutes: number;
   sort_order: number;
@@ -303,6 +305,8 @@ export interface PlatformSettings {
   drip_content_enabled: boolean;
   announcements_enabled: boolean;
   instructor_accounts_enabled: boolean;
+  /** Course communities UI + routes (Phase 3). Replaces discussions_enabled. Optional: older settings snapshots predate the column. */
+  communities_enabled?: boolean;
   maintenance_mode: boolean;
   academy_name: string;
   academy_description: string | null;
@@ -345,4 +349,46 @@ export interface VideoAccessLog {
   token_issued_at: string;
   token_expires_at: string | null;
   ip_address: string | null;
+}
+
+export interface CommunityPost {
+  id: string;
+  course_id: string;
+  author_id: string;
+  title: string;
+  body: string;
+  is_pinned: boolean;
+  is_locked: boolean;
+  created_at: string;
+  updated_at: string;
+  author?: Profile;
+  reply_count?: number;
+}
+
+export interface CommunityReply {
+  id: string;
+  post_id: string;
+  author_id: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
+  author?: Profile;
+}
+
+export interface CommunityModerator {
+  id: string;
+  course_id: string;
+  user_id: string;
+  created_at: string;
+  user?: Profile;
+}
+
+export interface CommunityReport {
+  id: string;
+  post_id: string | null;
+  reply_id: string | null;
+  reporter_id: string;
+  reason: string;
+  created_at: string;
+  reporter?: Profile;
 }

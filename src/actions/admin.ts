@@ -55,6 +55,11 @@ export async function createCourse(formData: FormData) {
   const instructorName = (formData.get('instructorName') as string)?.trim() || null;
   const mode = (formData.get('mode') as string) || 'Online';
   const difficultyLevel = (formData.get('difficultyLevel') as any) || 'intermediate';
+  // Student discussion ("talk") for the course community. Default OFF:
+  // an unchecked checkbox sends nothing, so talk stays off unless the
+  // admin explicitly turns it on. Every new course gets its community
+  // automatically — there is no separate "create community" step.
+  const talkEnabled = formData.get('talkEnabled') === 'on';
 
   if (!title) return { error: 'Course title is required' };
   if (currency !== 'NGN' && currency !== 'USD') {
@@ -78,6 +83,7 @@ export async function createCourse(formData: FormData) {
       instructor_name: instructorName,
       mode,
       difficulty_level: difficultyLevel,
+      talk_enabled: talkEnabled,
       status: 'draft',
     })
     .select('id')
@@ -111,6 +117,7 @@ export async function updateCourse(courseId: string, formData: FormData) {
   const mode = formData.get('mode') as string;
   const difficultyLevel = formData.get('difficultyLevel') as any;
   const status = formData.get('status') as any;
+  const talkEnabled = formData.get('talkEnabled') === 'on';
 
   if (!title) return { error: 'Course title is required' };
   if (currency !== 'NGN' && currency !== 'USD') {
@@ -135,6 +142,7 @@ export async function updateCourse(courseId: string, formData: FormData) {
       mode: mode || 'Online',
       difficulty_level: difficultyLevel,
       status: status || 'draft',
+      talk_enabled: talkEnabled,
       updated_at: new Date().toISOString(),
     })
     .eq('id', courseId);
