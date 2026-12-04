@@ -1,85 +1,80 @@
 import { createServerClient } from '@supabase/ssr';
-import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 
-export const FALLBACK_SUPABASE_URL = 'https://wloxgtyqwktyksgqiitu.supabase.co';
-export const FALLBACK_SUPABASE_ANON_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Indsb3hndHlxd2t0eWtzZ3FpaXR1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3MzA1MDg4MDAsImV4cCI6MjA0NjA4NDgwMH0.placeholder-anon-key';
-
-export function getSupabaseConfig() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || FALLBACK_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || FALLBACK_SUPABASE_ANON_KEY;
-  const isConfigured = Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim()
-  );
-  return { url, anonKey, isConfigured };
-}
+export type SupabaseConfig = {
+  url: string;
+  anonKey: string;
+  /** Always true: Supabase must be configured for the app to run. */
+  isConfigured: true;
+};
 
 /**
- * Public Supabase client for static pages, ISR routes, and sitemaps.
- * Does NOT access cookies() so it is 100% safe to run at build time.
+ * Returns the Supabase configuration from the environment.
+ *
+ * Fail-closed (Academy 2.0 Phase 1, plan B3.11): there is NO fallback
+ * URL or anon key. An earlier build carried a hardcoded placeholder anon
+ * key that could never authenticate, so every Supabase call failed while
+ * the app pretended to work. If the variables are missing, this throws
+ * instead of handing callers a dead client.
  */
-export function createPublicClient() {
-  const { url, anonKey } = getSupabaseConfig();
-  return createSupabaseClient(url, anonKey);
+export function getSupabaseConfig(): SupabaseConfig {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) {
+    throw new Error(
+      'Supabase is not configured: NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY must be set.'
+    );
+  }
+  return { url, anonKey, isConfigured: true };
 }
 
-/**
- * Authenticated Supabase client for Server Components and Server Actions.
- * Reads and sets cookies for user sessions.
- */
 export async function createClient() {
   const cookieStore = await cookies();
-  const { url, anonKey, isConfigured } = getSupabaseConfig();
+  const { url, anonKey } = getSupabaseConfig();
 
-  const client = createServerClient(url, anonKey, {
+  return createServerClient(url, anonKey, {
     cookies: {
       getAll() {
         return cookieStore.getAll();
       },
       setAll(cookiesToSet) {
         try {
-          cookiesToSet.forEach(({ name, value, options }) => {
-            cookieStore.set(name, value, options);
-          });
+          cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
         } catch {
-          // Ignored when called from Server Component
+          // setAll is called from a Server Component and cannot mutate cookies.
         }
       },
     },
   });
-
-  if (!isConfigured) {
-    const demoEmail = cookieStore.get('jp_demo_email')?.value || 'engineer@jpsmartsolutions.com';
-    const demoName = cookieStore.get('jp_demo_name')?.value || 'Engr. Chukwuemeka O.';
-    client.auth.getUser = (async () => ({
-      data: {
-        user: {
-          id: '00000000-0000-0000-0000-000000000001',
-          email: demoEmail,
-          user_metadata: { full_name: demoName },
-          app_metadata: {},
-          aud: 'authenticated',
-          created_at: '2026-11-02T00:00:00Z',
-        } as any,
-      },
-      error: null,
-    })) as any;
-  }
-
-  return client;
 }
 
-/**
- * Privileged admin client using the service role key.
- * Falls back to anon key if service key is unset so it never throws on build.
- */
 export async function createAdminClient() {
-  const { url, anonKey } = getSupabaseConfig();
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || anonKey;
+  const cookieStore = await cookies();
+  const { url } = getSupabaseConfig();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!serviceRoleKey) {
+    throw new Error(
+      'Supabase service role key is not configured: SUPABASE_SERVICE_ROLE_KEY must be set.'
+    );
+  }
 
-  return createServerClient(url, serviceKey, {
+  return createServerClient(url, serviceRoleKey, {
+    cookies: {
+      getAll() {
+        return cookieStore.getAll();
+      },
+      setAll(cookiesToSet) {
+        try {
+          cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
+        } catch {}
+      },
+    },
+  });
+}
+
+export async function createPublicClient() {
+  const { url, anonKey } = getSupabaseConfig();
+  return createServerClient(url, anonKey, {
     cookies: {
       getAll() {
         return [];

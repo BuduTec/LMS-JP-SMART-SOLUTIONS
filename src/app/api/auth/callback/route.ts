@@ -1,6 +1,6 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { type NextRequest, NextResponse } from 'next/server';
-import { createAdminClient } from '@/lib/supabase/server';
+import { createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
 
 export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
@@ -13,11 +13,20 @@ export async function GET(request: NextRequest) {
       : '/student/dashboard';
 
   if (code) {
-    const supabaseUrl =
-      process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || 'https://wloxgtyqwktyksgqiitu.supabase.co';
-    const supabaseAnonKey =
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Indsb3hndHlxd2t0eWtzZ3FpaXR1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3MzA1MDg4MDAsImV4cCI6MjA0NjA4NDgwMH0.placeholder-anon-key';
+    // Fail-closed config (Phase 1, plan B3.11): the Supabase URL and anon
+    // key come only from the environment. The old hardcoded placeholder
+    // anon key could never authenticate, so the exchange always failed
+    // when the variables were missing. If they are not set, send the user
+    // back to login with an error instead of exchanging against a dead key.
+    let supabaseUrl: string;
+    let supabaseAnonKey: string;
+    try {
+      const config = getSupabaseConfig();
+      supabaseUrl = config.url;
+      supabaseAnonKey = config.anonKey;
+    } catch {
+      return NextResponse.redirect(new URL('/login?error=auth-code-error', requestUrl.origin));
+    }
     // Cookies set by exchangeCodeForSession must be attached to the redirect
     // response. In a route handler, request.cookies.set() only mutates the
     // in-memory request object and never reaches the browser, so the session
