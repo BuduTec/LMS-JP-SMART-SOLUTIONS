@@ -1,10 +1,11 @@
 import React from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
-import { BookOpen, CheckCircle2, Award, Clock, ArrowRight, PlayCircle } from 'lucide-react';
+import { BookOpen, CheckCircle2, Award, Clock, ArrowRight, PlayCircle, Megaphone, MessagesSquare } from 'lucide-react';
 import { Progress } from '@/components/ui/progress';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Enrolment, LessonProgress } from '@/types';
+import { getUnreadAnnouncementCount, getRecentDiscussions } from '@/lib/announcements';
 
 export default async function StudentDashboardPage() {
   const supabase = await createClient();
@@ -72,6 +73,14 @@ export default async function StudentDashboardPage() {
     .eq('student_id', user.id)
     .order('updated_at', { ascending: false })
     .limit(5);
+
+  // Community (spec §13): unread announcement count + recent
+  // discussions from enrolled courses. Both helpers return empty/0
+  // for ineligible or suspended accounts.
+  const [unreadAnnouncements, recentDiscussions] = await Promise.all([
+    getUnreadAnnouncementCount(),
+    getRecentDiscussions(5),
+  ]);
 
   const studentName = profile?.full_name || user.email?.split('@')[0] || 'Engineer';
 
@@ -240,6 +249,51 @@ export default async function StudentDashboardPage() {
                 No recent study activity yet. Select a course to start streaming lessons!
               </div>
             )}
+          </div>
+
+          {/* Announcements + community (spec §13) */}
+          <h2 className="text-lg font-bold text-jpdark pt-2">Announcements & Discussions</h2>
+          <div className="card-jp p-5 border border-[#D5E1ED] space-y-3">
+            <Link href="/student/announcements" className="flex items-center justify-between gap-3 hover:underline">
+              <span className="text-xs font-semibold text-jpdark flex items-center gap-2">
+                <Megaphone className="h-4 w-4 text-jpblue" />
+                <span>Academy announcements</span>
+              </span>
+              {unreadAnnouncements > 0 ? (
+                <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold">
+                  {unreadAnnouncements} unread
+                </span>
+              ) : (
+                <span className="text-[11px] text-jpmuted">All read</span>
+              )}
+            </Link>
+            <div className="border-t border-[#EAF0F6] pt-3 space-y-2">
+              <p className="text-xs font-semibold text-jpdark flex items-center gap-2">
+                <MessagesSquare className="h-4 w-4 text-jpblue" />
+                <span>Recent discussions</span>
+              </p>
+              {recentDiscussions.length > 0 ? (
+                recentDiscussions.map((d) => (
+                  <Link
+                    key={d.id}
+                    href={`/student/community/${d.course_id}/${d.id}`}
+                    className="block text-xs text-jpdark hover:underline"
+                  >
+                    <span className="font-semibold line-clamp-1">{d.title}</span>
+                    <span className="text-[11px] text-jpmuted">
+                      {d.courseTitle} · {new Date(d.created_at).toLocaleDateString()}
+                    </span>
+                  </Link>
+                ))
+              ) : (
+                <p className="text-[11px] text-jpmuted">
+                  No discussions in your enrolled courses yet.
+                </p>
+              )}
+              <Link href="/student/communities" className="text-[11px] font-bold text-jpblue hover:underline block">
+                Visit my communities →
+              </Link>
+            </div>
           </div>
         </div>
       </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useActionState } from 'react';
-import { createPost, createReply, reportPost, reportReply } from '@/actions/community';
+import { createPost, createReply, reportPost, reportReply, editPost, editReply } from '@/actions/community';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -76,8 +76,18 @@ export function PostComposer({ courseId }: { courseId: string }) {
   );
 }
 
-/** Reply to one post (hidden entirely when the post is locked). */
-export function ReplyComposer({ postId, courseId }: { postId: string; courseId: string }) {
+/** Reply to one post (hidden entirely when the post is locked). Pass parentReplyId + parentAuthorName to reply to a reply (one level max). */
+export function ReplyComposer({
+  postId,
+  courseId,
+  parentReplyId,
+  parentAuthorName,
+}: {
+  postId: string;
+  courseId: string;
+  parentReplyId?: string | null;
+  parentAuthorName?: string | null;
+}) {
   const [state, formAction, isPending] = useActionState(createReply, null as ActionState);
 
   return (
@@ -86,15 +96,18 @@ export function ReplyComposer({ postId, courseId }: { postId: string; courseId: 
         <form action={formAction} className="space-y-3">
           <input type="hidden" name="postId" value={postId} />
           <input type="hidden" name="courseId" value={courseId} />
+          {parentReplyId && <input type="hidden" name="parentReplyId" value={parentReplyId} />}
           <div className="space-y-1.5">
-            <Label htmlFor="reply-body">Your reply</Label>
+            <Label htmlFor={parentReplyId ? `reply-body-${parentReplyId}` : 'reply-body'}>
+              {parentReplyId ? `Reply to ${parentAuthorName || 'this reply'}` : 'Your reply'}
+            </Label>
             <Textarea
-              id="reply-body"
+              id={parentReplyId ? `reply-body-${parentReplyId}` : 'reply-body'}
               name="body"
               rows={3}
               required
               maxLength={5000}
-              placeholder="Write your reply…"
+              placeholder={parentReplyId ? 'Write your reply…' : 'Write your reply…'}
             />
           </div>
           <StateMessage state={state} />
@@ -105,6 +118,86 @@ export function ReplyComposer({ postId, courseId }: { postId: string; courseId: 
         </form>
       </CardContent>
     </Card>
+  );
+}
+
+/** Edit your own post (title + body). Allowed after replies exist and on locked posts. */
+export function EditPostForm({
+  postId,
+  courseId,
+  initialTitle,
+  initialBody,
+  onDone,
+}: {
+  postId: string;
+  courseId: string;
+  initialTitle: string;
+  initialBody: string;
+  onDone: () => void;
+}) {
+  const [state, formAction, isPending] = useActionState(editPost, null as ActionState);
+  return (
+    <form action={formAction} className="space-y-3">
+      <input type="hidden" name="postId" value={postId} />
+      <input type="hidden" name="courseId" value={courseId} />
+      <div className="space-y-1.5">
+        <Label htmlFor={`edit-post-title-${postId}`}>Title</Label>
+        <Input id={`edit-post-title-${postId}`} name="title" required maxLength={200} defaultValue={initialTitle} />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor={`edit-post-body-${postId}`}>Message</Label>
+        <Textarea id={`edit-post-body-${postId}`} name="body" rows={4} required maxLength={5000} defaultValue={initialBody} />
+      </div>
+      <p className="text-[11px] text-jpmuted">
+        Formatting: **bold**, *italic*, `code`, lists, links and &gt; quotes are supported.
+      </p>
+      <StateMessage state={state} />
+      <div className="flex items-center gap-2">
+        <Button type="submit" disabled={isPending} className="btn-primary text-xs py-2 px-5 font-bold">
+          {isPending ? 'Saving…' : 'Save Changes'}
+        </Button>
+        <button type="button" onClick={onDone} className="text-[11px] font-semibold text-slate-500 hover:text-jpdark">
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Edit your own reply (body only). */
+export function EditReplyForm({
+  replyId,
+  postId,
+  courseId,
+  initialBody,
+  onDone,
+}: {
+  replyId: string;
+  postId: string;
+  courseId: string;
+  initialBody: string;
+  onDone: () => void;
+}) {
+  const [state, formAction, isPending] = useActionState(editReply, null as ActionState);
+  return (
+    <form action={formAction} className="space-y-3">
+      <input type="hidden" name="replyId" value={replyId} />
+      <input type="hidden" name="postId" value={postId} />
+      <input type="hidden" name="courseId" value={courseId} />
+      <div className="space-y-1.5">
+        <Label htmlFor={`edit-reply-body-${replyId}`}>Reply</Label>
+        <Textarea id={`edit-reply-body-${replyId}`} name="body" rows={3} required maxLength={5000} defaultValue={initialBody} />
+      </div>
+      <StateMessage state={state} />
+      <div className="flex items-center gap-2">
+        <Button type="submit" disabled={isPending} className="btn-primary text-xs py-2 px-5 font-bold">
+          {isPending ? 'Saving…' : 'Save Changes'}
+        </Button>
+        <button type="button" onClick={onDone} className="text-[11px] font-semibold text-slate-500 hover:text-jpdark">
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 

@@ -5,15 +5,18 @@ import { createClient, createAdminClient } from '@/lib/supabase/server';
 import {
   deletePost,
   deleteReply,
+  restorePost,
+  restoreReply,
   pinPost,
   lockPost,
   removeManager,
   resolveReport,
 } from '@/actions/community';
 import { AddManagerForm } from '@/components/admin/AddManagerForm';
+import { formatBody } from '@/lib/format';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Pin, Lock, Trash2, Flag, ArrowLeft, UserMinus, CheckCircle2 } from 'lucide-react';
+import { Pin, Lock, Trash2, Flag, ArrowLeft, UserMinus, CheckCircle2, RotateCcw } from 'lucide-react';
 
 interface AdminCommunityDetailPageProps {
   params: Promise<{ courseId: string }>;
@@ -30,10 +33,12 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
     .single();
   if (!course) notFound();
 
-  // Posts + replies (admin reads all). Pinned first, then newest.
+  // Posts + replies (admin reads all, including soft-deleted rows —
+  // moderators see removed content so they can restore it). Pinned
+  // first, then newest.
   const { data: postsData } = await supabase
     .from('community_posts')
-    .select('id, course_id, author_id, title, body, is_pinned, is_locked, created_at')
+    .select('id, course_id, author_id, title, body, is_pinned, is_locked, is_answered, accepted_reply_id, deleted_at, created_at')
     .eq('course_id', course.id)
     .order('is_pinned', { ascending: false })
     .order('created_at', { ascending: false })
@@ -45,7 +50,7 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
   if (postIds.length > 0) {
     const { data: repliesData } = await supabase
       .from('community_replies')
-      .select('id, post_id, author_id, body, created_at')
+      .select('id, post_id, author_id, body, parent_reply_id, deleted_at, created_at')
       .in('post_id', postIds)
       .order('created_at', { ascending: true });
     replies = repliesData || [];
@@ -230,11 +235,21 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
           posts.map((post: any) => {
             const postReplies = repliesByPost.get(post.id) || [];
             return (
-              <Card key={post.id} className="border border-slate-200 bg-white">
+              <Card key={post.id} className={`border bg-white ${post.deleted_at ? 'border-red-200 opacity-80' : 'border-slate-200'}`}>
                 <CardContent className="p-5 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <h3 className="font-bold text-sm text-jpdark leading-snug">{post.title}</h3>
                     <span className="flex items-center gap-1.5 shrink-0">
+                      {post.deleted_at && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-50 text-red-700 text-[10px] font-bold">
+                          <Trash2 className="h-3 w-3" /> Removed
+                        </span>
+                      )}
+                      {post.is_answered && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                          <CheckCircle2 className="h-3 w-3" /> Answered
+                        </span>
+                      )}
                       {post.is_pinned && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-jpblue text-[10px] font-bold">
                           <Pin className="h-3 w-3" /> Pinned
@@ -247,7 +262,14 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
                       )}
                     </span>
                   </div>
-                  <p className="text-xs text-jpdark leading-relaxed whitespace-pre-wrap">{post.body}</p>
+                  {post.deleted_at ? (
+                    <p className="text-xs text-slate-400 italic">This post was removed.</p>
+                  ) : (
+                    <div
+                      className="text-xs text-jpdark leading-relaxed"
+                      dangerouslySetInnerHTML={{ __html: formatBody(post.body) }}
+                    />
+                  )}
                   <p className="text-[11px] text-slate-400">
                     {names[post.author_id] || 'Student'} · {new Date(post.created_at).toLocaleString()} ·{' '}
                     {postReplies.length} {postReplies.length === 1 ? 'reply' : 'replies'}
@@ -263,12 +285,21 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
                         {post.is_locked ? 'Unlock' : 'Lock'}
                       </Button>
                     </form>
-                    <form action={deletePost.bind(null, post.id, course.id)}>
-                      <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700 flex items-center gap-1">
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Remove post</span>
-                      </Button>
-                    </form>
+                    {post.deleted_at ? (
+                      <form action={restorePost.bind(null, post.id, course.id)}>
+                        <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>Restore post</span>
+                        </Button>
+                      </form>
+                    ) : (
+                      <form action={deletePost.bind(null, post.id, course.id)}>
+                        <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700 flex items-center gap-1">
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Remove post</span>
+                        </Button>
+                      </form>
+                    )}
                     <Link
                       href={`/student/community/${course.id}/${post.id}`}
                       className="text-[11px] font-bold text-jpblue hover:underline"
@@ -279,17 +310,34 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
                   {postReplies.length > 0 && (
                     <div className="space-y-2 pt-2">
                       {postReplies.map((reply: any) => (
-                        <div key={reply.id} className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
-                          <p className="text-xs text-jpdark leading-relaxed whitespace-pre-wrap">{reply.body}</p>
+                        <div key={reply.id} className={`p-3 rounded-xl border space-y-1 ${reply.deleted_at ? 'bg-red-50/40 border-red-100 opacity-80' : 'bg-slate-50 border-slate-100'}`}>
+                          {reply.deleted_at ? (
+                            <p className="text-xs text-slate-400 italic">This reply was removed.</p>
+                          ) : (
+                            <div
+                              className="text-xs text-jpdark leading-relaxed"
+                              dangerouslySetInnerHTML={{ __html: formatBody(reply.body) }}
+                            />
+                          )}
                           <p className="text-[11px] text-slate-400">
                             {names[reply.author_id] || 'Student'} ·{' '}
                             {new Date(reply.created_at).toLocaleString()}
+                            {reply.parent_reply_id ? ' · Nested reply' : ''}
+                            {post.accepted_reply_id === reply.id ? ' · Accepted answer' : ''}
                           </p>
-                          <form action={deleteReply.bind(null, reply.id, course.id)}>
-                            <Button type="submit" variant="outline" className="text-[11px] py-1 px-2.5 font-bold text-red-600 hover:text-red-700">
-                              Remove reply
-                            </Button>
-                          </form>
+                          {reply.deleted_at ? (
+                            <form action={restoreReply.bind(null, reply.id, course.id)}>
+                              <Button type="submit" variant="outline" className="text-[11px] py-1 px-2.5 font-bold">
+                                Restore reply
+                              </Button>
+                            </form>
+                          ) : (
+                            <form action={deleteReply.bind(null, reply.id, course.id)}>
+                              <Button type="submit" variant="outline" className="text-[11px] py-1 px-2.5 font-bold text-red-600 hover:text-red-700">
+                                Remove reply
+                              </Button>
+                            </form>
+                          )}
                         </div>
                       ))}
                     </div>

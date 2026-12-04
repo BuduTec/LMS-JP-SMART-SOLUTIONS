@@ -19,12 +19,16 @@ export type EditableAnnouncement = {
   body: string;
   is_global: boolean;
   course_id: string | null;
+  is_pinned?: boolean;
+  published_at?: string | null;
 };
 
 /**
- * Create a new announcement, or edit an existing one (title/body only;
- * scope — global vs course — is fixed at creation). Publishing sets
- * published_at = now() and notifies students in-app.
+ * Create a new announcement, or edit an existing one (title/body, pin
+ * and schedule; scope — global vs course — is fixed at creation).
+ * Create offers Publish now / Save as draft / Schedule (a future
+ * published_at stays hidden until then). Publishing notifies
+ * eligible students in-app.
  */
 export function AnnouncementForm({
   courses,
@@ -35,6 +39,12 @@ export function AnnouncementForm({
 }) {
   const action = editing ? editAnnouncement : publishAnnouncement;
   const [state, formAction, isPending] = useActionState(action, null as ActionState);
+  const [mode, setMode] = React.useState<'publish' | 'draft' | 'schedule'>('publish');
+
+  // datetime-local value for an existing scheduled publication.
+  const scheduledValue = editing?.published_at
+    ? new Date(editing.published_at).toISOString().slice(0, 16)
+    : '';
 
   return (
     <Card className="border border-slate-200 bg-white">
@@ -92,17 +102,85 @@ export function AnnouncementForm({
               <div className="flex items-end pb-1">
                 <label className="flex items-center gap-2 text-sm font-semibold text-jpdark cursor-pointer">
                   <input type="checkbox" name="isGlobal" className="h-4 w-4 accent-[#0B5FFF]" />
-                  <span>Global — all students</span>
+                  <span>Global — all eligible students</span>
                 </label>
               </div>
             </div>
           )}
           {!editing && (
             <p className="text-[11px] text-jpmuted">
-              Tick “Global” for a platform-wide announcement, or pick one course. Publishing notifies
-              students in-app immediately.
+              Tick “Global” for a platform-wide announcement, or pick one course. Only administrators
+              publish global announcements; course announcements may also be published by an
+              authorised manager of that course. Instructors cannot publish announcements.
             </p>
           )}
+
+          <div className="space-y-3 border-t border-slate-100 pt-4">
+            {!editing && (
+              <div className="space-y-1.5">
+                <Label>Publication</Label>
+                <div className="flex flex-wrap gap-4">
+                  <label className="flex items-center gap-2 text-sm font-semibold text-jpdark cursor-pointer">
+                    <input
+                      type="radio"
+                      name="mode"
+                      value="publish"
+                      checked={mode === 'publish'}
+                      onChange={() => setMode('publish')}
+                      className="h-4 w-4 accent-[#0B5FFF]"
+                    />
+                    <span>Publish now</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-semibold text-jpdark cursor-pointer">
+                    <input
+                      type="radio"
+                      name="mode"
+                      value="draft"
+                      checked={mode === 'draft'}
+                      onChange={() => setMode('draft')}
+                      className="h-4 w-4 accent-[#0B5FFF]"
+                    />
+                    <span>Save as draft</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-semibold text-jpdark cursor-pointer">
+                    <input
+                      type="radio"
+                      name="mode"
+                      value="schedule"
+                      checked={mode === 'schedule'}
+                      onChange={() => setMode('schedule')}
+                      className="h-4 w-4 accent-[#0B5FFF]"
+                    />
+                    <span>Schedule</span>
+                  </label>
+                </div>
+              </div>
+            )}
+            {(mode === 'schedule' || editing) && (
+              <div className="space-y-1.5">
+                <Label htmlFor="ann-scheduled">
+                  {editing
+                    ? 'Change the scheduled publication time (leave blank to keep the current one)'
+                    : 'Publish at'}
+                </Label>
+                <Input
+                  id="ann-scheduled"
+                  name="scheduledAt"
+                  type="datetime-local"
+                  defaultValue={editing ? scheduledValue : ''}
+                />
+              </div>
+            )}
+            <label className="flex items-center gap-2 text-sm font-semibold text-jpdark cursor-pointer">
+              <input
+                type="checkbox"
+                name="isPinned"
+                defaultChecked={editing?.is_pinned ?? false}
+                className="h-4 w-4 accent-[#0B5FFF]"
+              />
+              <span>Pin this announcement to the top</span>
+            </label>
+          </div>
 
           {state?.error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
@@ -119,7 +197,7 @@ export function AnnouncementForm({
 
           <Button type="submit" disabled={isPending} className="btn-primary text-xs py-2.5 px-6 font-bold flex items-center gap-2">
             <Save className="h-4 w-4" />
-            <span>{isPending ? 'Saving…' : editing ? 'Save Changes' : 'Publish Announcement'}</span>
+            <span>{isPending ? 'Saving…' : editing ? 'Save Changes' : mode === 'draft' ? 'Save Draft' : mode === 'schedule' ? 'Schedule Announcement' : 'Publish Announcement'}</span>
           </Button>
         </form>
       </CardContent>
