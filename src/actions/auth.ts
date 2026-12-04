@@ -128,6 +128,35 @@ export async function signUp(prevState: any, formData: FormData) {
   redirect('/verify-email');
 }
 
+export async function signInWithGoogle(prevState: any, formData: FormData) {
+  const redirectUrl = (formData.get('redirect') as string) || '/student/dashboard';
+  const safeRedirect =
+    redirectUrl.startsWith('/') && !redirectUrl.startsWith('//')
+      ? redirectUrl
+      : '/student/dashboard';
+
+  const { isConfigured } = getSupabaseConfig();
+  if (!isConfigured) {
+    return { error: 'Google sign-in is not available yet. Please use email and password.' };
+  }
+
+  const supabase = await createClient();
+  const appUrl =
+    process.env.NEXT_PUBLIC_APP_URL || 'https://academy.jpsmartsolutions.com';
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: `${appUrl}/api/auth/callback?next=${encodeURIComponent(safeRedirect)}`,
+    },
+  });
+
+  if (error || !data.url) {
+    return { error: error?.message || 'Could not start Google sign-in. Please try again.' };
+  }
+
+  redirect(data.url);
+}
+
 export async function signOut() {
   const { isConfigured } = getSupabaseConfig();
   if (!isConfigured) {
