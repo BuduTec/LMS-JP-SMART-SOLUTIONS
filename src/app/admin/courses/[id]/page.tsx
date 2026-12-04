@@ -176,7 +176,25 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
               </div>
             </div>
 
-            <div className="pt-2">
+            <div className="pt-2 space-y-3">
+              <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="talkEnabled"
+                  defaultChecked={(course as any).talk_enabled ?? false}
+                  className="h-4 w-4 mt-0.5 accent-[#0B5FFF]"
+                />
+                <span>
+                  <span className="block text-sm font-bold text-jpdark">
+                    Allow student discussion for this course
+                  </span>
+                  <span className="block text-xs text-jpmuted mt-0.5 leading-relaxed">
+                    Opens the course community so enrolled students can post and reply. When off,
+                    students see announcements only. The community itself exists for every course
+                    automatically.
+                  </span>
+                </span>
+              </label>
               <Button type="submit" className="btn-primary text-xs py-2 px-6 font-bold flex items-center gap-1.5">
                 <Save className="h-4 w-4" />
                 <span>Save Changes</span>
@@ -204,6 +222,28 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
             className="btn-primary text-xs py-2.5 px-5 font-bold whitespace-nowrap"
           >
             Manage Curriculum
+          </Link>
+        </CardContent>
+      </Card>
+
+      {/* Community Manager */}
+      <Card className="border border-slate-200 bg-white">
+        <CardContent className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <BookOpen className="h-5 w-5 text-jpblue mt-0.5" />
+            <div>
+              <h2 className="text-base font-bold text-jpdark">Course Community</h2>
+              <p className="text-xs text-jpmuted mt-0.5">
+                Every course has a community automatically. Moderate discussions, review reports and
+                manage managers — discussion is currently {(course as any).talk_enabled ? 'on' : 'off'}.
+              </p>
+            </div>
+          </div>
+          <Link
+            href={`/admin/communities/${course.id}`}
+            className="btn-primary text-xs py-2.5 px-5 font-bold whitespace-nowrap"
+          >
+            Manage Community
           </Link>
         </CardContent>
       </Card>

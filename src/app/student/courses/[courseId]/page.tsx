@@ -162,6 +162,23 @@ export default async function StudentCourseOverviewPage({
         )}
       </div>
 
+      {/* Course Community link */}
+      <div className="card-jp p-5 border border-[#D5E1ED] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-bold text-jpdark">Course Community</h2>
+          <p className="text-xs text-jpmuted mt-0.5">
+            Discuss this course with your classmates and instructor — private to enrolled students.
+          </p>
+        </div>
+        <Link
+          href={`/student/community/${course.id}`}
+          className="btn-primary text-xs py-2.5 px-5 font-bold whitespace-nowrap flex items-center gap-1.5"
+        >
+          <BookOpen className="h-4 w-4" />
+          <span>Open Community</span>
+        </Link>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
         {/* Module / Lesson Tree (2 cols) */}
         <div className="lg:col-span-2 space-y-4">

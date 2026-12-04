@@ -132,7 +132,24 @@ export default async function NewCoursePage() {
               </div>
             </div>
 
-            <div className="pt-2">
+            <div className="pt-2 space-y-3">
+              <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="talkEnabled"
+                  className="h-4 w-4 mt-0.5 accent-[#0B5FFF]"
+                />
+                <span>
+                  <span className="block text-sm font-bold text-jpdark">
+                    Allow student discussion for this course
+                  </span>
+                  <span className="block text-xs text-jpmuted mt-0.5 leading-relaxed">
+                    Opens the course community so enrolled students can post and reply. Off by
+                    default — the community still exists, but students see announcements only until
+                    you turn discussion on (changeable later from Edit Course).
+                  </span>
+                </span>
+              </label>
               <Button type="submit" className="btn-primary text-xs py-2.5 px-6 font-bold flex items-center gap-2">
                 <Save className="h-4 w-4" />
                 <span>Save Course as Draft</span>
