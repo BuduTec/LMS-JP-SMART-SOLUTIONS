@@ -178,7 +178,7 @@ export default async function AdminDashboardOverviewPage() {
             </Link>
           </div>
 
-          <div className="card-jp overflow-hidden border border-slate-200 bg-white">
+          <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
             {recentPayments && recentPayments.length > 0 ? (
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
@@ -233,7 +233,7 @@ export default async function AdminDashboardOverviewPage() {
             </Link>
           </div>
 
-          <div className="card-jp overflow-hidden border border-slate-200 bg-white">
+          <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
             {recentStudents && recentStudents.length > 0 ? (
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
