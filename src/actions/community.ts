@@ -4,7 +4,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { requireRole } from '@/lib/roles';
-import { createAuditLog } from '@/actions/admin';
+import { writeAuditLog } from '@/lib/audit';
 import {
   requireCommunityMember,
   requireCommunityModerator,
@@ -260,7 +260,7 @@ export async function deletePost(postId: string, courseId: string, fromDetail = 
 
   // Moderation removal of someone else's post is audit-logged.
   if (access.isModerator && !isAuthor) {
-    await createAuditLog('moderate_delete_post', 'community_post', postId, {
+    await writeAuditLog(access.userId, 'moderate_delete_post', 'community_post', postId, {
       course_id: courseId,
       title: post.title,
     });
@@ -298,7 +298,7 @@ export async function restorePost(postId: string, courseId: string) {
     return { error: error?.message || 'Could not restore the post.' };
   }
 
-  await createAuditLog('moderate_restore_post', 'community_post', postId, {
+  await writeAuditLog(access.userId, 'moderate_restore_post', 'community_post', postId, {
     course_id: courseId,
   });
 
@@ -340,7 +340,7 @@ export async function deleteReply(replyId: string, courseId: string) {
   }
 
   if (access.isModerator && !isAuthor) {
-    await createAuditLog('moderate_delete_reply', 'community_reply', replyId, {
+    await writeAuditLog(access.userId, 'moderate_delete_reply', 'community_reply', replyId, {
       course_id: courseId,
       post_id: reply.post_id,
     });
@@ -371,7 +371,7 @@ export async function restoreReply(replyId: string, courseId: string) {
     return { error: error?.message || 'Could not restore the reply.' };
   }
 
-  await createAuditLog('moderate_restore_reply', 'community_reply', replyId, {
+  await writeAuditLog(access.userId, 'moderate_restore_reply', 'community_reply', replyId, {
     course_id: courseId,
   });
 
@@ -494,7 +494,7 @@ export async function markAnswered(postId: string, courseId: string, replyId: st
   if (error) return { error: error.message || 'Could not update the answered status.' };
 
   if (access.isModerator && !isAuthor) {
-    await createAuditLog(replyId ? 'moderate_mark_answered' : 'moderate_reopen_post', 'community_post', postId, {
+    await writeAuditLog(access.userId, replyId ? 'moderate_mark_answered' : 'moderate_reopen_post', 'community_post', postId, {
       course_id: courseId,
       title: post.title,
       accepted_reply_id: replyId,
@@ -508,8 +508,9 @@ export async function markAnswered(postId: string, courseId: string, replyId: st
 }
 
 export async function pinPost(postId: string, courseId: string) {
+  let access;
   try {
-    await requireCommunityModerator(courseId);
+    access = await requireCommunityModerator(courseId);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'You do not have permission to moderate this community.' };
   }
@@ -528,7 +529,7 @@ export async function pinPost(postId: string, courseId: string) {
     .eq('id', postId);
   if (error) return { error: error.message || 'Could not change the pin.' };
 
-  await createAuditLog(post.is_pinned ? 'moderate_unpin_post' : 'moderate_pin_post', 'community_post', postId, {
+  await writeAuditLog(access.userId, post.is_pinned ? 'moderate_unpin_post' : 'moderate_pin_post', 'community_post', postId, {
     course_id: courseId,
     title: post.title,
   });
@@ -540,8 +541,9 @@ export async function pinPost(postId: string, courseId: string) {
 }
 
 export async function lockPost(postId: string, courseId: string) {
+  let access;
   try {
-    await requireCommunityModerator(courseId);
+    access = await requireCommunityModerator(courseId);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'You do not have permission to moderate this community.' };
   }
@@ -560,7 +562,7 @@ export async function lockPost(postId: string, courseId: string) {
     .eq('id', postId);
   if (error) return { error: error.message || 'Could not change the lock.' };
 
-  await createAuditLog(post.is_locked ? 'moderate_unlock_post' : 'moderate_lock_post', 'community_post', postId, {
+  await writeAuditLog(access.userId, post.is_locked ? 'moderate_unlock_post' : 'moderate_lock_post', 'community_post', postId, {
     course_id: courseId,
     title: post.title,
   });
@@ -658,7 +660,7 @@ export async function reportReply(prevState: ActionState, formData: FormData): P
 }
 
 export async function addManager(prevState: ActionState, formData: FormData): Promise<ActionState> {
-  await requireRole(['admin', 'super_admin']);
+  const caller = await requireRole(['admin', 'super_admin']);
 
   const courseId = String(formData.get('courseId') ?? '');
   const email = String(formData.get('email') ?? '').trim().toLowerCase();
@@ -691,7 +693,7 @@ export async function addManager(prevState: ActionState, formData: FormData): Pr
     return { error: error.message || 'Could not add the manager.' };
   }
 
-  await createAuditLog('add_community_manager', 'community_moderator', profile.id, {
+  await writeAuditLog(caller.userId, 'add_community_manager', 'community_moderator', profile.id, {
     course_id: courseId,
     email: profile.email,
   });
@@ -701,7 +703,7 @@ export async function addManager(prevState: ActionState, formData: FormData): Pr
 }
 
 export async function removeManager(courseId: string, userId: string) {
-  await requireRole(['admin', 'super_admin']);
+  const caller = await requireRole(['admin', 'super_admin']);
 
   const supabase = await createClient();
   const { error } = await supabase
@@ -712,7 +714,7 @@ export async function removeManager(courseId: string, userId: string) {
 
   if (error) return { error: error.message || 'Could not remove the manager.' };
 
-  await createAuditLog('remove_community_manager', 'community_moderator', userId, {
+  await writeAuditLog(caller.userId, 'remove_community_manager', 'community_moderator', userId, {
     course_id: courseId,
   });
 
@@ -721,16 +723,17 @@ export async function removeManager(courseId: string, userId: string) {
 }
 
 export async function resolveReport(reportId: string, courseId: string) {
-  await requireRole(['admin', 'super_admin']);
+  const caller = await requireRole(['admin', 'super_admin']);
 
   const supabase = await createClient();
   const { error } = await supabase.from('community_reports').delete().eq('id', reportId);
   if (error) return { error: error.message || 'Could not resolve the report.' };
 
-  await createAuditLog('resolve_community_report', 'community_report', reportId, {
+  await writeAuditLog(caller.userId, 'resolve_community_report', 'community_report', reportId, {
     course_id: courseId,
   });
 
   revalidatePath(`/admin/communities/${courseId}`);
   return { success: 'Report resolved.' };
 }
+

@@ -10,11 +10,12 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 function VerifyPaymentContent() {
   const searchParams = useSearchParams();
   const reference = searchParams.get('ref');
-  const fallbackCourseId = searchParams.get('courseId') || undefined;
 
   const [loading, setLoading] = useState(true);
   const [success, setSuccess] = useState(false);
-  const [courseId, setCourseId] = useState<string | null>(fallbackCourseId || null);
+  // Set only from the server's verified result — never from the URL. The
+  // old code seeded this from `?courseId=`, which the server then trusted.
+  const [courseId, setCourseId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -26,7 +27,7 @@ function VerifyPaymentContent() {
       }
 
       try {
-        const result = await verifyPayment(reference, fallbackCourseId);
+        const result = await verifyPayment(reference);
         if (result.success && result.courseId) {
           setSuccess(true);
           setCourseId(result.courseId);
@@ -41,7 +42,7 @@ function VerifyPaymentContent() {
     }
 
     handleVerify();
-  }, [reference, fallbackCourseId]);
+  }, [reference]);
 
   return (
     <Card className="border border-[#D5E1ED] shadow-jphover text-center">
@@ -143,3 +144,4 @@ export default function CheckoutVerifyPage() {
     </div>
   );
 }
+

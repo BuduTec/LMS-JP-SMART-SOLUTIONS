@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { createAdminClient } from '@/lib/supabase/server';
+import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
 
 export async function POST(request: NextRequest) {
   try {
@@ -46,7 +47,9 @@ export async function POST(request: NextRequest) {
 
       const { data: payment } = await supabase
         .from('payments')
-        .select('id, status, student_id, course_id, course:courses(title)')
+        .select(
+          'id, status, student_id, course_id, amount, currency, discount_amount, course:courses(title, price, currency)'
+        )
         .eq('payment_reference', reference)
         .maybeSingle();
 
@@ -58,6 +61,41 @@ export async function POST(request: NextRequest) {
 
       // Idempotency guard: only process once
       if (payment.status === 'successful') {
+        return NextResponse.json({ received: true });
+      }
+
+      // Amount + currency check (audit HIGH): the amount Paystack charged
+      // must equal the course price (less any discount on the payment row),
+      // in the course's currency. A forged pending payment (wrong amount,
+      // wrong course) must never enrol — reject it and stop.
+      const courseRow = payment.course as {
+        title?: string;
+        price?: number | null;
+        currency?: string | null;
+      } | null;
+      const expected = expectedPaymentAmount(
+        { price: courseRow?.price ?? null, currency: courseRow?.currency ?? null },
+        payment.discount_amount
+      );
+      const amountMatches =
+        typeof data.amount === 'number' &&
+        minorUnitsEqual(data.amount, payment.amount) &&
+        minorUnitsEqual(data.amount, expected.amount);
+      const currencyMatches =
+        data.currency === payment.currency &&
+        payment.currency === expected.currency;
+      if (!amountMatches || !currencyMatches) {
+        console.error(`[webhook] Amount/currency mismatch for reference: ${reference}`, {
+          charged: data.amount,
+          chargedCurrency: data.currency,
+          rowAmount: payment.amount,
+          rowCurrency: payment.currency,
+          expected,
+        });
+        await supabase
+          .from('payments')
+          .update({ status: 'failed' })
+          .eq('id', payment.id);
         return NextResponse.json({ received: true });
       }
 
@@ -97,3 +135,4 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
+

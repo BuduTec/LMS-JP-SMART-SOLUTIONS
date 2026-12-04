@@ -1,10 +1,11 @@
 'use server';
 
-import { createClient, createAdminClient } from '@/lib/supabase/server';
+import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { generateSlug } from '@/lib/utils';
 import { requireRole, requireCourseAccess } from '@/lib/roles';
+import { writeAuditLog } from '@/lib/audit';
 
 /**
  * Admin actions (Academy 2.0 Phase 1).
@@ -16,34 +17,32 @@ import { requireRole, requireCourseAccess } from '@/lib/roles';
  *   RLS policies are the backstop. Roles come only from profiles.role.
  */
 
+/**
+ * Exported audit-log action (audit fix, 4 Dec 2026).
+ *
+ * Previously this had NO role check: any signed-in user could call it
+ * directly and insert arbitrary audit rows through the admin client.
+ * Now only admin/super_admin may call it — the role check runs BEFORE
+ * the write and THROWS for anyone else (it must not be swallowed by a
+ * try/catch, or the direct caller would silently succeed).
+ *
+ * Server-side callers inside the app (moderation, announcements) must
+ * NOT use this action: moderators and community managers are not always
+ * admin/super_admin, and their audit rows are legitimate. They use the
+ * internal `writeAuditLog` helper in src/lib/audit.ts instead.
+ */
 export async function createAuditLog(
   action: string,
   resourceType?: string,
   resourceId?: string,
   details?: Record<string, unknown>
 ) {
-  try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    const adminSupabase = await createAdminClient();
-    await adminSupabase.from('audit_logs').insert({
-      user_id: user?.id ?? null,
-      action,
-      resource_type: resourceType ?? null,
-      resource_id: resourceId ?? null,
-      details: details ?? null,
-    });
-  } catch (err) {
-    // Audit logging must never break the action it records.
-    console.error('Failed to log audit event:', err);
-  }
+  const caller = await requireRole(['admin', 'super_admin']);
+  await writeAuditLog(caller.userId, action, resourceType, resourceId, details);
 }
 
 export async function createCourse(formData: FormData) {
-  await requireRole(['admin', 'super_admin']);
+  const caller = await requireRole(['admin', 'super_admin']);
 
   const title = (formData.get('title') as string)?.trim();
   const shortDescription = (formData.get('shortDescription') as string)?.trim();
@@ -94,7 +93,7 @@ export async function createCourse(formData: FormData) {
   }
 
   if (course) {
-    await createAuditLog('create_course', 'course', course.id, { title, slug });
+    await writeAuditLog(caller.userId, 'create_course', 'course', course.id, { title, slug });
   }
 
   revalidatePath('/admin/courses');
@@ -288,3 +287,4 @@ export async function updatePlatformSettings(data: Record<string, any>) {
   revalidatePath('/admin/settings/features');
   revalidatePath('/admin/audit-logs');
 }
+

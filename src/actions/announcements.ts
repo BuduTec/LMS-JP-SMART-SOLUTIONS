@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { requireRole, getCaller } from '@/lib/roles';
 import { isExplicitCourseManager } from '@/lib/community';
 import { notifyUsers, getEligibleStudentIds, getEnrolledStudentIds } from '@/lib/notifications';
-import { createAuditLog } from '@/actions/admin';
+import { writeAuditLog } from '@/lib/audit';
 
 /**
  * Announcement server actions (Academy 2.0 Phase 3, spec §2).
@@ -145,7 +145,7 @@ export async function publishAnnouncement(
     return { error: error?.message || 'Could not publish the announcement.' };
   }
 
-  await createAuditLog('publish_announcement', 'announcement', announcement.id, {
+  await writeAuditLog(caller.userId, 'publish_announcement', 'announcement', announcement.id, {
     title,
     is_global: isGlobal,
     course_id: courseId,
@@ -192,8 +192,9 @@ export async function editAnnouncement(
     .single();
   if (!existing) return { error: 'That announcement no longer exists.' };
 
+  let caller: { userId: string };
   try {
-    await requireAnnouncementPublish(existing.is_global, existing.course_id);
+    caller = await requireAnnouncementPublish(existing.is_global, existing.course_id);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'You do not have permission to edit announcements.' };
   }
@@ -216,7 +217,7 @@ export async function editAnnouncement(
   const { error } = await supabase.from('announcements').update(updates).eq('id', id);
   if (error) return { error: error.message || 'Could not update the announcement.' };
 
-  await createAuditLog('edit_announcement', 'announcement', id, { title });
+  await writeAuditLog(caller.userId, 'edit_announcement', 'announcement', id, { title });
 
   revalidatePath('/admin/announcements');
   revalidatePath('/student/announcements');
@@ -232,8 +233,9 @@ export async function unpublishAnnouncement(announcementId: string) {
     .single();
   if (!existing) return { error: 'That announcement no longer exists.' };
 
+  let caller: { userId: string };
   try {
-    await requireAnnouncementPublish(existing.is_global, existing.course_id);
+    caller = await requireAnnouncementPublish(existing.is_global, existing.course_id);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'You do not have permission to unpublish announcements.' };
   }
@@ -244,7 +246,7 @@ export async function unpublishAnnouncement(announcementId: string) {
     .eq('id', announcementId);
   if (error) return { error: error.message || 'Could not unpublish the announcement.' };
 
-  await createAuditLog('unpublish_announcement', 'announcement', announcementId, {
+  await writeAuditLog(caller.userId, 'unpublish_announcement', 'announcement', announcementId, {
     title: existing.title,
   });
 
@@ -263,8 +265,9 @@ export async function publishAnnouncementNow(announcementId: string) {
     .single();
   if (!existing) return { error: 'That announcement no longer exists.' };
 
+  let caller: { userId: string };
   try {
-    await requireAnnouncementPublish(existing.is_global, existing.course_id);
+    caller = await requireAnnouncementPublish(existing.is_global, existing.course_id);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'You do not have permission to publish announcements.' };
   }
@@ -275,7 +278,7 @@ export async function publishAnnouncementNow(announcementId: string) {
     .eq('id', announcementId);
   if (error) return { error: error.message || 'Could not publish the announcement.' };
 
-  await createAuditLog('publish_announcement', 'announcement', announcementId, {
+  await writeAuditLog(caller.userId, 'publish_announcement', 'announcement', announcementId, {
     title: existing.title,
     is_global: existing.is_global,
     course_id: existing.course_id,
@@ -329,8 +332,9 @@ export async function setAnnouncementArchived(announcementId: string, archived: 
     .single();
   if (!existing) return { error: 'That announcement no longer exists.' };
 
+  let caller: { userId: string };
   try {
-    await requireAnnouncementPublish(existing.is_global, existing.course_id);
+    caller = await requireAnnouncementPublish(existing.is_global, existing.course_id);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'You do not have permission to manage announcements.' };
   }
@@ -341,7 +345,7 @@ export async function setAnnouncementArchived(announcementId: string, archived: 
     .eq('id', announcementId);
   if (error) return { error: error.message || 'Could not change the archive state.' };
 
-  await createAuditLog(archived ? 'archive_announcement' : 'unarchive_announcement', 'announcement', announcementId, {
+  await writeAuditLog(caller.userId, archived ? 'archive_announcement' : 'unarchive_announcement', 'announcement', announcementId, {
     title: existing.title,
   });
 
@@ -360,8 +364,9 @@ export async function deleteAnnouncement(announcementId: string) {
     .single();
   if (!existing) return { error: 'That announcement no longer exists.' };
 
+  let caller: { userId: string };
   try {
-    await requireAnnouncementPublish(existing.is_global, existing.course_id);
+    caller = await requireAnnouncementPublish(existing.is_global, existing.course_id);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'You do not have permission to delete announcements.' };
   }
@@ -369,7 +374,7 @@ export async function deleteAnnouncement(announcementId: string) {
   const { error } = await supabase.from('announcements').delete().eq('id', announcementId);
   if (error) return { error: error.message || 'Could not delete the announcement.' };
 
-  await createAuditLog('delete_announcement', 'announcement', announcementId, {
+  await writeAuditLog(caller.userId, 'delete_announcement', 'announcement', announcementId, {
     title: existing.title,
   });
 
@@ -411,3 +416,4 @@ export async function markAnnouncementRead(announcementId: string) {
   revalidatePath('/student/dashboard');
   return { success: 'Marked as read.' };
 }
+

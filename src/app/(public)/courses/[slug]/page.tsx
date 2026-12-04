@@ -11,7 +11,7 @@ import {
   Lock,
   ArrowRight,
 } from 'lucide-react';
-import { createPublicClient } from '@/lib/supabase/server';
+import { createClient } from '@/lib/supabase/server';
 import { formatCurrency, formatDuration } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { SITE_CONFIG } from '@/lib/constants';
@@ -29,7 +29,11 @@ export async function generateMetadata({
   params,
 }: CourseDetailPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const supabase = createPublicClient();
+  // User-scoped client (not the public anon client): RLS lets admins and
+  // the course's own instructor read unpublished courses, so they can
+  // preview a draft/coming_soon course. Anonymous visitors and students
+  // still see only published courses, exactly as before.
+  const supabase = await createClient();
 
   const { data: course } = await supabase
     .from('courses')
@@ -38,9 +42,11 @@ export async function generateMetadata({
     .maybeSingle();
 
   if (!course) {
-    return {
-      title: 'Course Not Found',
-    };
+    // A proper 404: notFound() here runs before the page streams, so the
+    // response status is 404. (Audit, fixed 4 Dec 2026 — previously the
+    // page returned a "Course Not Found" title with HTTP 200, because
+    // notFound() only ran in the page body after streaming had begun.)
+    notFound();
   }
 
   return {
@@ -56,7 +62,9 @@ export async function generateMetadata({
 
 export default async function CourseDetailPage({ params }: CourseDetailPageProps) {
   const { slug } = await params;
-  const supabase = createPublicClient();
+  // User-scoped client: admins/instructors may preview unpublished
+  // courses; everyone else sees published courses only (RLS).
+  const supabase = await createClient();
 
   const { data: courseData } = await supabase
     .from('courses')
@@ -141,6 +149,11 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
               {course.difficulty_level && (
                 <Badge variant="secondary" className="capitalize">
                   {course.difficulty_level}
+                </Badge>
+              )}
+              {course.status !== 'published' && (
+                <Badge variant="secondary" className="bg-amber-100 text-amber-900">
+                  Preview — {course.status.replace('_', ' ')}
                 </Badge>
               )}
               <span className="text-xs text-jpmuted flex items-center gap-1">
@@ -334,3 +347,4 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
     </div>
   );
 }
+

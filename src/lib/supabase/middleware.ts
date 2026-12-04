@@ -1,9 +1,9 @@
+import { type NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
-import { NextResponse, type NextRequest } from 'next/server';
 
-const protectedPrefixes = ['/admin', '/instructor', '/student', '/checkout', '/assessment'];
-
-const PUBLIC_ROUTES = [
+// Paths that are public, and thus reachable without a session.
+// Everything else must have a Supabase session (route guards below).
+const PUBLIC_PATHS = [
   '/',
   '/courses',
   '/login',
@@ -20,39 +20,53 @@ const PUBLIC_ROUTES = [
   '/privacy-policy',
 ];
 
-export function isPublicPath(pathname: string): boolean {
-  if (PUBLIC_ROUTES.includes(pathname)) return true;
+// Prefixes for route groups that require a session.
+// Any unauthenticated request here is redirected to the login page.
+const PROTECTED_PREFIXES = [
+  '/admin',
+  '/instructor',
+  '/student',
+  '/checkout',
+  '/assessment',
+];
+
+function isPublicPath(pathname: string): boolean {
+  if (PUBLIC_PATHS.includes(pathname)) return true;
   if (pathname.startsWith('/courses/')) return true;
   if (pathname.startsWith('/blog/')) return true;
   return false;
 }
 
 export async function updateSession(request: NextRequest) {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-  // Fail-closed config (Phase 1, plan B3.11): no hardcoded fallback URL or
-  // anon key. When the variables are missing the middleware cannot protect
-  // anything, so it leaves the request untouched (routes render without a
-  // session and their own guards apply) rather than running with a dead key.
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return NextResponse.next({ request });
+  // Fail closed (audit, fixed 4 Dec 2026): when Supabase is not
+  // configured the middleware must NOT pass requests through untouched —
+  // the server/client/callback paths all throw in that state, so the
+  // middleware did the same by silently letting unauthenticated traffic
+  // reach protected routes. Deny with 503 instead. The live deployment
+  // always has these variables set; this path only fires on a broken
+  // deployment, where refusing traffic is the safe behaviour.
+  if (!url || !anonKey) {
+    return new NextResponse(
+      'Service temporarily unavailable: authentication is not configured.',
+      { status: 503 }
+    );
   }
 
-  let supabaseResponse = NextResponse.next({
-    request,
-  });
+  let supabaseResponse = NextResponse.next({ request });
 
-  const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+  const supabase = createServerClient(url, anonKey, {
     cookies: {
       getAll() {
         return request.cookies.getAll();
       },
       setAll(cookiesToSet) {
-        cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-        supabaseResponse = NextResponse.next({
-          request,
-        });
+        cookiesToSet.forEach(({ name, value, options }) =>
+          request.cookies.set(name, value)
+        );
+        supabaseResponse = NextResponse.next({ request });
         cookiesToSet.forEach(({ name, value, options }) =>
           supabaseResponse.cookies.set(name, value, options)
         );
@@ -64,40 +78,35 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pathname = request.nextUrl.pathname;
+  const { pathname } = request.nextUrl;
 
-  const isProtected = protectedPrefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`));
-
-  if (!user && isProtected) {
+  if (!user && PROTECTED_PREFIXES.some((p) => pathname.startsWith(p))) {
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     url.searchParams.set('redirect', pathname);
     return NextResponse.redirect(url);
   }
 
-  // Route-level role guard: /admin and /instructor require a profile role.
-  // The role comes ONLY from the profiles table, never from the email
-  // address. A missing profile means no privileged access.
-  if (user && (pathname === '/admin' || pathname.startsWith('/admin/'))) {
+  if (user && (pathname.startsWith('/admin') || pathname.startsWith('/instructor'))) {
     const { data: profile } = await supabase
       .from('profiles')
       .select('role')
       .eq('id', user.id)
       .single();
-    if (profile?.role !== 'admin' && profile?.role !== 'super_admin') {
+    const role = profile?.role;
+
+    if (pathname.startsWith('/admin') && role !== 'admin' && role !== 'super_admin') {
       const url = request.nextUrl.clone();
       url.pathname = '/student/dashboard';
       return NextResponse.redirect(url);
     }
-  }
 
-  if (user && (pathname === '/instructor' || pathname.startsWith('/instructor/'))) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    if (profile?.role !== 'instructor' && profile?.role !== 'admin' && profile?.role !== 'super_admin') {
+    if (
+      pathname.startsWith('/instructor') &&
+      role !== 'instructor' &&
+      role !== 'admin' &&
+      role !== 'super_admin'
+    ) {
       const url = request.nextUrl.clone();
       url.pathname = '/student/dashboard';
       return NextResponse.redirect(url);
