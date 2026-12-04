@@ -26,30 +26,40 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, message: 'Already verified' });
     }
 
-    // 2. Paystack verification call
+    // 2. Paystack verification call — fail closed when the secret is unset.
+    // Without a real Paystack verification no payment may be marked
+    // successful and no enrolment created (audit C1, fixed 4 Dec 2026).
+    // Previously the `if (secretKey)` guard skipped verification entirely
+    // when the key was missing and execution fell through to step 3,
+    // marking any reference successful. Never restore that behaviour.
     const secretKey = process.env.PAYSTACK_SECRET_KEY;
-    if (secretKey) {
-      const psRes = await fetch(
-        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${secretKey}`,
-          },
-        }
+    if (!secretKey) {
+      return NextResponse.json(
+        { error: 'Payment verification is not configured' },
+        { status: 503 }
       );
-      const psData = await psRes.json();
+    }
 
-      if (!psData.status || psData.data?.status !== 'success') {
-        await supabase
-          .from('payments')
-          .update({ status: 'failed' })
-          .eq('id', payment.id);
-
-        return NextResponse.json(
-          { error: 'Payment verification failed with provider' },
-          { status: 400 }
-        );
+    const psRes = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+        },
       }
+    );
+    const psData = await psRes.json();
+
+    if (!psData.status || psData.data?.status !== 'success') {
+      await supabase
+        .from('payments')
+        .update({ status: 'failed' })
+        .eq('id', payment.id);
+
+      return NextResponse.json(
+        { error: 'Payment verification failed with provider' },
+        { status: 400 }
+      );
     }
 
     // 3. Update payment & create enrolment

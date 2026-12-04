@@ -1,46 +1,35 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { useParams, useRouter } from 'next/navigation';
-import Image from 'next/image';
+import { useState, useEffect } from 'react';
+import { useParams, useSearchParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { toast } from 'sonner';
 import { initiatePayment } from '@/actions/payment';
-import { validateDiscountCode } from '@/actions/discount';
+import { validateDiscountCodeAction } from '@/actions/discount';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Lock, Loader2, CheckCircle2 } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { formatCurrency } from '@/lib/utils';
-import { SEEDED_COURSES } from '@/lib/constants';
-import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
-import { CheckCircle2, Lock, CreditCard, Percent } from 'lucide-react';
-import toast from 'react-hot-toast';
 
 declare global {
   interface Window {
-    PaystackPop?: {
-      setup: (options: any) => {
-        openIframe: () => void;
-      };
-    };
+    PaystackPop?: any;
   }
 }
 
 function loadPaystackScript(): Promise<boolean> {
   return new Promise((resolve) => {
-    if (typeof window === 'undefined') {
-      resolve(false);
-      return;
-    }
     if (window.PaystackPop) {
       resolve(true);
       return;
     }
-    const existing = document.querySelector('script[src="https://js.paystack.co/v1/inline.js"]');
-    if (existing) {
-      existing.addEventListener('load', () => resolve(Boolean(window.PaystackPop)));
-      existing.addEventListener('error', () => resolve(false));
-      return;
-    }
+
     const script = document.createElement('script');
     script.src = 'https://js.paystack.co/v1/inline.js';
     script.async = true;
-    script.onload = () => resolve(Boolean(window.PaystackPop));
+    script.onload = () => resolve(true);
     script.onerror = () => resolve(false);
     document.body.appendChild(script);
   });
@@ -48,87 +37,87 @@ function loadPaystackScript(): Promise<boolean> {
 
 export default function CheckoutPage() {
   const params = useParams();
+  const searchParams = useSearchParams();
   const router = useRouter();
   const courseId = params.courseId as string;
 
-  const initialSeeded = SEEDED_COURSES.find((c) => c.id === courseId || c.slug === courseId);
-  const [course, setCourse] = useState<any>(
-    initialSeeded || {
-      id: courseId,
-      title: 'Technical Masterclass',
-      price: 75000,
-      currency: 'NGN',
-    }
-  );
-  const [loading, setLoading] = useState(!initialSeeded);
+  // No seeded-course fallback: the course must come from the database.
+  // If it cannot be loaded (draft, unpublished, or missing), checkout is
+  // refused with an error instead of showing a fake course (audit C1).
+  const [course, setCourse] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [courseError, setCourseError] = useState<string | null>(null);
+  const [processing, setProcessing] = useState(false);
   const [initiating, setInitiating] = useState(false);
-  const [discountInput, setDiscountInput] = useState('');
-  const [applyingDiscount, setApplyingDiscount] = useState(false);
-  const [appliedDiscount, setAppliedDiscount] = useState<{
-    code: string;
-    discountType: string;
-    value: number;
-    originalAmount: number;
-    discountAmount: number;
-    amount: number;
-  } | null>(null);
-
-  const handleApplyDiscount = async () => {
-    const code = discountInput.trim();
-    if (!code) {
-      toast.error('Enter a discount code');
-      return;
-    }
-    setApplyingDiscount(true);
-    try {
-      // Server-side validation only — the price shown here is display only;
-      // initiatePayment re-validates and the server amount is what is charged.
-      const result = await validateDiscountCode(code, courseId);
-      if (!result.valid) {
-        toast.error(result.error);
-        setAppliedDiscount(null);
-        return;
-      }
-      setAppliedDiscount(result);
-      toast.success(`Discount applied: ${result.code}`);
-    } catch (err: any) {
-      toast.error(err?.message || 'Could not apply the discount code');
-    } finally {
-      setApplyingDiscount(false);
-    }
-  };
-
-  const handleRemoveDiscount = () => {
-    setAppliedDiscount(null);
-    setDiscountInput('');
-  };
+  const [discountCode, setDiscountCode] = useState('');
+  const [appliedDiscount, setAppliedDiscount] = useState<any>(null);
+  const [validatingDiscount, setValidatingDiscount] = useState(false);
 
   useEffect(() => {
-    let active = true;
     async function loadCourse() {
       try {
-        const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (active && data && data.id) {
-            setCourse(data);
-          }
+        const res = await fetch(`/api/courses/${courseId}`);
+        const data = await res.json();
+        if (!res.ok || !data?.id) {
+          setCourseError(
+            'This course is not available for checkout. It may not be published yet, or the link may be wrong.'
+          );
+          setCourse(null);
+          return;
         }
-      } catch {
-        // Keep seeded or default course data
+        setCourse(data);
+      } catch (err) {
+        console.error('Error loading course:', err);
+        setCourseError('Could not load this course. Please try again.');
+        setCourse(null);
       } finally {
-        if (active) {
-          setLoading(false);
-        }
+        setLoading(false);
       }
     }
     loadCourse();
-    return () => {
-      active = false;
-    };
   }, [courseId]);
 
+  // Auto-apply discount code from URL
+  useEffect(() => {
+    const code = searchParams.get('code');
+    if (code && !appliedDiscount) {
+      setDiscountCode(code);
+      handleApplyDiscount(code);
+    }
+  }, []);
+
+  const handleApplyDiscount = async (code?: string) => {
+    const codeToValidate = code || discountCode;
+    if (!codeToValidate.trim()) {
+      toast.error('Please enter a discount code');
+      return;
+    }
+
+    setValidatingDiscount(true);
+    try {
+      const result = await validateDiscountCodeAction(codeToValidate, courseId);
+      if (result.error) {
+        toast.error(result.error);
+        setAppliedDiscount(null);
+      } else if (result.discountCode) {
+        setAppliedDiscount(result.discountCode);
+        toast.success(
+          `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || 'NGN')}`
+        );
+      }
+    } catch (err) {
+      toast.error('Failed to validate discount code');
+    } finally {
+      setValidatingDiscount(false);
+    }
+  };
+
   const handlePaystackPayment = async () => {
+    if (!course) {
+      toast.error('Course details could not be loaded.');
+      return;
+    }
+
     setInitiating(true);
     try {
       const initResult = await initiatePayment(courseId, appliedDiscount?.code);
@@ -140,19 +129,21 @@ export default function CheckoutPage() {
       }
 
       if (!initResult.publicKey) {
-        toast.success('Processing enrolment verification...');
-        router.push(
-          `/checkout/verify?ref=${encodeURIComponent(initResult.reference)}&courseId=${encodeURIComponent(courseId)}`
+        // The server refuses checkout when Paystack is not configured, so
+        // reaching here means a config error — never proceed to verify.
+        toast.error(
+          'Online payment is not available right now. Please contact support.'
         );
+        setInitiating(false);
         return;
       }
 
       const scriptReady = await loadPaystackScript();
       if (!scriptReady || !window.PaystackPop) {
-        toast.success('Processing enrolment verification...');
-        router.push(
-          `/checkout/verify?ref=${encodeURIComponent(initResult.reference)}&courseId=${encodeURIComponent(courseId)}`
+        toast.error(
+          'Could not load the payment gateway. Please check your connection and try again.'
         );
+        setInitiating(false);
         return;
       }
 
@@ -160,218 +151,240 @@ export default function CheckoutPage() {
         key: initResult.publicKey,
         email: initResult.email,
         amount: Math.round(initResult.amount * 100),
-        currency: initResult.currency,
+        currency: initResult.currency || 'NGN',
         ref: initResult.reference,
+        metadata: {
+          course_id: courseId,
+          course_title: course?.title,
+        },
         callback: function (response: any) {
-          toast.success('Payment completed! Verifying your enrolment...');
           router.push(
-            `/checkout/verify?ref=${encodeURIComponent(response.reference)}&courseId=${encodeURIComponent(courseId)}`
+            `/checkout/verify?ref=${response.reference}&courseId=${courseId}`
           );
         },
         onClose: function () {
-          toast('Checkout window closed.');
           setInitiating(false);
+          toast.info('Payment window closed. Your payment was not completed.');
         },
       });
-
       handler.openIframe();
-    } catch (err: any) {
-      toast.error(err.message || 'Payment processing error');
+    } catch (err) {
+      toast.error('Failed to initialize payment. Please try again.');
       setInitiating(false);
     }
   };
 
-  const defaultImage =
-    'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=800&q=80';
+  const finalAmount = appliedDiscount
+    ? appliedDiscount.amount
+    : (course?.price ?? 0);
+  const originalAmount = course?.price ?? 0;
 
   return (
-    <div className="max-w-4xl mx-auto py-8 px-4 sm:px-6 space-y-8">
-      <div className="text-center max-w-xl mx-auto space-y-2">
-        <div className="eyebrow">Secure Checkout</div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-jpdark tracking-tight">
-          Complete Your Course Enrolment
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+      <div className="mb-8">
+        <h1 className="text-3xl font-bold flex items-center gap-2">
+          <Lock className="h-6 w-6" />
+          Secure Checkout
         </h1>
-        <p className="text-xs sm:text-sm text-jpmuted">
-          Instant lifetime access granted upon Paystack payment verification.
+        <p className="text-muted-foreground mt-2">
+          Complete your enrolment securely with Paystack
         </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-8 items-start">
-        <div className="md:col-span-3 space-y-6">
-          <Card className="border border-[#D5E1ED]">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base font-bold text-jpdark">Order Summary</CardTitle>
+      {loading ? (
+        <Card>
+          <CardContent className="flex items-center justify-center py-16">
+            <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+          </CardContent>
+        </Card>
+      ) : !course ? (
+        <Card>
+          <CardContent className="py-12 text-center space-y-4">
+            <p className="text-lg font-medium">Checkout unavailable</p>
+            <p className="text-muted-foreground">
+              {courseError ?? 'This course could not be loaded.'}
+            </p>
+            <Button asChild>
+              <Link href="/courses">Browse courses</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid md:grid-cols-2 gap-8">
+          {/* Order Summary */}
+          <Card>
+            <CardHeader>
+              <CardTitle>Order Summary</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex gap-4 items-center pb-4 border-b border-[#EAF0F6]">
-                <div className="relative h-16 w-24 rounded-xl overflow-hidden bg-slate-900 shrink-0">
-                  <Image
-                    src={course?.image_url || defaultImage}
-                    alt={course?.title || 'Course'}
-                    fill
-                    referrerPolicy="no-referrer"
-                    className="object-cover"
-                  />
-                </div>
+              <div className="flex gap-4">
+                <img
+                  src={course?.image_url || '/placeholder-course.jpg'}
+                  alt={course?.title}
+                  className="w-24 h-24 object-cover rounded-lg"
+                />
                 <div>
-                  <h3 className="font-bold text-sm text-jpdark line-clamp-2">
-                    {course?.title || 'Loading Course Details...'}
-                  </h3>
-                  <span className="text-xs text-jpmuted block mt-0.5">
-                    100% Online • Self-Paced Masterclass
+                  <h3 className="font-semibold">{course?.title}</h3>
+                  <p className="text-sm text-muted-foreground line-clamp-2">
+                    {course?.short_description}
+                  </p>
+                  <div className="flex gap-2 mt-2">
+                    <Badge variant="secondary">{course?.mode}</Badge>
+                    <Badge variant="outline">{course?.duration_text}</Badge>
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t pt-4 space-y-2">
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Course price</span>
+                  <span
+                    className={
+                      appliedDiscount ? 'line-through text-muted-foreground' : ''
+                    }
+                  >
+                    {formatCurrency(originalAmount, course?.currency)}
+                  </span>
+                </div>
+                {appliedDiscount && (
+                  <>
+                    <div className="flex justify-between text-sm text-green-600">
+                      <span>Discount ({appliedDiscount.code})</span>
+                      <span>
+                        -
+                        {formatCurrency(
+                          appliedDiscount.discount,
+                          appliedDiscount.currency || 'NGN'
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-muted-foreground">
+                        Discounted price
+                      </span>
+                      <span className="font-semibold">
+                        {formatCurrency(
+                          finalAmount,
+                          course?.currency || appliedDiscount.currency
+                        )}
+                      </span>
+                    </div>
+                  </>
+                )}
+                <div className="flex justify-between font-bold text-lg border-t pt-2">
+                  <span>Total</span>
+                  <span>
+                    {formatCurrency(
+                      finalAmount,
+                      course?.currency || appliedDiscount?.currency || 'NGN'
+                    )}
                   </span>
                 </div>
               </div>
-
-              <div className="space-y-2 text-xs text-jpdark/80">
-                {appliedDiscount ? (
-                  <>
-                    <div className="flex justify-between">
-                      <span>Original Price</span>
-                      <span className="font-semibold">
-                        {formatCurrency(appliedDiscount.originalAmount, course?.currency)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Discount ({appliedDiscount.code})</span>
-                      <span className="font-semibold text-emerald-600">
-                        -{formatCurrency(appliedDiscount.discountAmount, course?.currency)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>VAT & Processing Fee</span>
-                      <span className="font-semibold text-emerald-600">Free (0.00)</span>
-                    </div>
-                    <div className="pt-3 border-t border-[#EAF0F6] flex justify-between text-sm font-extrabold text-jpdark">
-                      <span>Total to Pay</span>
-                      <span>{formatCurrency(appliedDiscount.amount, course?.currency)}</span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="flex justify-between">
-                      <span>Course Tuition</span>
-                      <span className="font-semibold">
-                        {formatCurrency(course?.price, course?.currency)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>VAT & Processing Fee</span>
-                      <span className="font-semibold text-emerald-600">Free (0.00)</span>
-                    </div>
-                    <div className="pt-3 border-t border-[#EAF0F6] flex justify-between text-sm font-extrabold text-jpdark">
-                      <span>Total Due</span>
-                      <span>{formatCurrency(course?.price, course?.currency)}</span>
-                    </div>
-                  </>
-                )}
-              </div>
             </CardContent>
           </Card>
 
-          <div className="p-4 rounded-2xl bg-jplight/80 border border-[#D5E1ED] flex items-start gap-3 text-xs text-jpmuted">
-            <Lock className="h-4 w-4 text-jpblue shrink-0 mt-0.5" />
-            <span>
-              All payments are encrypted and processed by Paystack in compliance with PCI-DSS Level 1 specifications. We accept all Nigerian bank cards, transfers, and USSD.
-            </span>
-          </div>
-        </div>
-
-        <div className="md:col-span-2 space-y-6">
-          <Card className="border border-[#D5E1ED] shadow-jphover bg-white">
-            <CardHeader className="pb-4">
-              <CardTitle className="text-base font-bold text-jpdark">Select Payment</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-5">
-              <div className="p-3.5 rounded-xl border-2 border-jpblue bg-blue-50/50 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <CreditCard className="h-4 w-4 text-jpblue" />
-                  <span className="text-xs font-bold text-jpdark">Paystack Gateway</span>
-                </div>
-                <span className="h-2 w-2 rounded-full bg-jpblue" />
-              </div>
-
-              <div className="space-y-2 text-xs text-jpmuted">
-                <div className="flex items-center gap-1.5">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Debit & Credit Cards (Verve, Visa, Master)</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Direct Nigerian Bank Transfer</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Instant USSD Code & Apple Pay</span>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-jpdark">
-                  <Percent className="h-3.5 w-3.5 text-jpblue" />
-                  <span>Discount Code</span>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={discountInput}
-                    onChange={(e) => setDiscountInput(e.target.value.toUpperCase())}
-                    placeholder="Enter code"
-                    disabled={!!appliedDiscount || applyingDiscount}
-                    className="flex-1 min-w-0 h-11 px-3.5 rounded-xl border border-slate-200 text-sm uppercase"
-                  />
-                  {appliedDiscount ? (
-                    <button
-                      type="button"
-                      onClick={handleRemoveDiscount}
-                      className="btn-outline text-xs py-2 px-4 font-bold shrink-0"
+          {/* Payment */}
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Discount Code</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {appliedDiscount ? (
+                  <div className="flex items-center justify-between p-3 bg-green-50 border border-green-200 rounded-lg">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-5 w-5 text-green-600" />
+                      <div>
+                        <p className="font-medium text-green-900">
+                          {appliedDiscount.code}
+                        </p>
+                        <p className="text-sm text-green-700">
+                          {appliedDiscount.discountPercentage}% off applied
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setAppliedDiscount(null);
+                        setDiscountCode('');
+                      }}
                     >
                       Remove
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleApplyDiscount}
-                      disabled={applyingDiscount}
-                      className="btn-primary text-xs py-2 px-4 font-bold shrink-0"
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex gap-2">
+                    <Input
+                      placeholder="Enter discount code"
+                      value={discountCode}
+                      onChange={(e) =>
+                        setDiscountCode(e.target.value.toUpperCase())
+                      }
+                      disabled={validatingDiscount}
+                    />
+                    <Button
+                      variant="outline"
+                      onClick={() => handleApplyDiscount()}
+                      disabled={validatingDiscount || !discountCode.trim()}
                     >
-                      {applyingDiscount ? 'Checking...' : 'Apply'}
-                    </button>
-                  )}
-                </div>
-                {appliedDiscount && (
-                  <p className="text-[11px] text-emerald-600 font-semibold">
-                    Code {appliedDiscount.code} applied — you save{' '}
-                    {formatCurrency(appliedDiscount.discountAmount, course?.currency)}.
-                  </p>
+                      {validatingDiscount ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        'Apply'
+                      )}
+                    </Button>
+                  </div>
                 )}
-              </div>
+              </CardContent>
+            </Card>
 
-              <button
-                onClick={handlePaystackPayment}
-                disabled={initiating || loading}
-                className="w-full btn-primary py-3.5 text-sm font-bold flex items-center justify-center gap-2 shadow-lg"
-              >
-                <Lock className="h-4 w-4" />
-                <span>
-                  {initiating
-                    ? 'Connecting to Gateway...'
-                    : `Pay ${formatCurrency(
-                        appliedDiscount ? appliedDiscount.amount : course?.price,
-                        course?.currency
-                      )}`}
-                </span>
-              </button>
+            <Card>
+              <CardHeader>
+                <CardTitle>Payment Method</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="p-4 border rounded-lg bg-muted/50">
+                  <p className="font-medium">Paystack</p>
+                  <p className="text-sm text-muted-foreground">
+                    Pay securely with card, bank transfer, or USSD
+                  </p>
+                </div>
 
-              <div className="text-center">
-                <span className="text-[11px] text-jpmuted">
-                  7-Day Refund Guarantee Applies
-                </span>
-              </div>
-            </CardContent>
-          </Card>
+                <Button
+                  className="w-full"
+                  size="lg"
+                  onClick={handlePaystackPayment}
+                  disabled={processing || initiating}
+                >
+                  {initiating ? (
+                    <>
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                      Initializing payment...
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4 mr-2" />
+                      Pay{' '}
+                      {formatCurrency(
+                        finalAmount,
+                        course?.currency || appliedDiscount?.currency || 'NGN'
+                      )}
+                    </>
+                  )}
+                </Button>
+
+                <p className="text-xs text-muted-foreground text-center">
+                  Your payment is processed securely by Paystack. You will be
+                  enrolled automatically once your payment is verified.
+                </p>
+              </CardContent>
+            </Card>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
