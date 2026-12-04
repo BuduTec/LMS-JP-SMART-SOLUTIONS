@@ -1,8 +1,8 @@
 'use server';
 
-import { createClient } from '@/lib/supabase/server';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
-import { redirect } from 'next/navigation';
+import { notifyUsers } from '@/lib/notifications';
 
 export async function startAttempt(assessmentId: string) {
   const supabase = await createClient();
@@ -50,6 +50,60 @@ export async function startAttempt(assessmentId: string) {
   return { success: true, attemptId: attempt.id };
 }
 
+/**
+ * Assessment-taking payload (Academy 2.0 Phase 3, H4 step 1).
+ *
+ * Questions + options come from the SECURITY DEFINER function
+ * `get_assessment_questions()`, which returns NO `is_correct` and NO
+ * explanation — the enrolled-student read policy on `question_options`
+ * (`options_enrolled_read`) leaks `is_correct`, so the take UI must
+ * never read that table directly. The function also enforces
+ * admin/enrolled/instructor access server-side. The client receives
+ * only what it may see; grading stays server-side in submitAssessment.
+ *
+ * (This also replaces the old `/api/assessments/[id]` fetch — no such
+ * route exists in the repo, so the take page previously loaded no
+ * questions at all.)
+ */
+export async function getAssessmentForTaking(assessmentId: string) {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return { error: 'Authentication required' };
+
+  const { data: assessment } = await supabase
+    .from('assessments')
+    .select('id, title, time_limit_minutes')
+    .eq('id', assessmentId)
+    .single();
+
+  if (!assessment) return { error: 'Assessment not found' };
+
+  const { data: questions, error } = await supabase.rpc('get_assessment_questions', {
+    p_assessment_id: assessmentId,
+  });
+
+  if (error) return { error: error.message || 'Could not load the assessment questions.' };
+
+  // Normalise the rpc rows to the shape the take UI already renders.
+  const normalised = (questions || []).map((q: any) => ({
+    id: q.question_id,
+    question_text: q.question_text,
+    question_type: q.question_type,
+    marks: q.marks,
+    sort_order: q.sort_order,
+    options: (q.options || []).map((o: any) => ({ id: o.id, option_text: o.option_text })),
+  }));
+
+  return {
+    success: true,
+    assessment: { title: assessment.title, time_limit_minutes: assessment.time_limit_minutes },
+    questions: normalised,
+  };
+}
+
 export async function submitAssessment(
   attemptId: string,
   assessmentId: string,
@@ -62,8 +116,27 @@ export async function submitAssessment(
 
   if (!user) return { error: 'Authentication required' };
 
-  // Fetch assessment details & questions with correct options
-  const { data: assessment } = await supabase
+  // The attempt must belong to the caller (audit H6: the old code never
+  // checked this — anyone could submit answers against another
+  // student's attempt id).
+  const { data: attempt } = await supabase
+    .from('assessment_attempts')
+    .select('id, student_id, assessment_id')
+    .eq('id', attemptId)
+    .single();
+
+  if (!attempt || attempt.student_id !== user.id || attempt.assessment_id !== assessmentId) {
+    return { error: 'Attempt not found' };
+  }
+
+  // Grading reads `is_correct` through the ADMIN client. The
+  // user-scoped read of question_options is the H4 leak: once
+  // `options_enrolled_read` is dropped (step 2, after this code is
+  // live in production) the user-scoped grading read would fail, so
+  // grading must not depend on it. Grading stays server-side only —
+  // `is_correct` is never returned to the client.
+  const adminSupabase = await createAdminClient();
+  const { data: assessment } = await adminSupabase
     .from('assessments')
     .select(`
       id,
@@ -99,7 +172,7 @@ export async function submitAssessment(
     const marksAwarded = isCorrect ? q.marks || 1 : 0;
     earnedMarks += marksAwarded;
 
-    // Record answer
+    // Record answer (own row, user-scoped insert — answers_own_insert).
     await supabase.from('attempt_answers').insert({
       attempt_id: attemptId,
       question_id: q.id,
@@ -122,10 +195,11 @@ export async function submitAssessment(
     })
     .eq('id', attemptId);
 
-  // If passed, record notification
+  // If passed, record notification via the admin client (the
+  // user-scoped insert is rejected by the notifications RLS policy —
+  // plan B3.13 — so the old code never actually created it).
   if (passed) {
-    await supabase.from('notifications').insert({
-      user_id: user.id,
+    await notifyUsers([user.id], {
       title: 'Assessment Passed!',
       body: `Congratulations! You scored ${Math.round(scorePercentage)}% and passed your assessment.`,
       link: `/student/assessments/${assessmentId}/results?attemptId=${attemptId}`,

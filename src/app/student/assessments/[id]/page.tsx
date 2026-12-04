@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { startAttempt, submitAssessment } from '@/actions/assessment';
+import { startAttempt, submitAssessment, getAssessmentForTaking } from '@/actions/assessment';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Clock, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft } from 'lucide-react';
@@ -33,14 +33,20 @@ export default function TakeAssessmentPage() {
 
         setAttemptId(attemptRes.attemptId);
 
-        // Fetch questions
-        const res = await fetch(`/api/assessments/${assessmentId}`);
-        if (res.ok) {
-          const data = await res.json();
-          setAssessment(data);
-          if (data.time_limit_minutes) {
-            setTimeLeft(data.time_limit_minutes * 60);
-          }
+        // Fetch questions via the server action, which reads them through
+        // get_assessment_questions() — options WITHOUT is_correct (H4
+        // step 1). The old /api/assessments/[id] fetch pointed at a
+        // route that does not exist, and a direct table read would leak
+        // is_correct through the options_enrolled_read policy.
+        const quizRes = await getAssessmentForTaking(assessmentId);
+        if ('error' in quizRes) {
+          toast.error(quizRes.error || 'Failed to load assessment questions');
+          router.push('/student/assessments');
+          return;
+        }
+        setAssessment({ title: quizRes.assessment.title, time_limit_minutes: quizRes.assessment.time_limit_minutes, questions: quizRes.questions });
+        if (quizRes.assessment.time_limit_minutes) {
+          setTimeLeft(quizRes.assessment.time_limit_minutes * 60);
         }
       } catch (err: any) {
         toast.error('Error loading assessment');

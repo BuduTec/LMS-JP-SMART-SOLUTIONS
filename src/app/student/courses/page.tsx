@@ -84,13 +84,20 @@ export default async function StudentCoursesPage() {
                   </div>
                 </div>
 
-                <div className="p-5 pt-0">
+                <div className="p-5 pt-0 space-y-2">
                   <Link
                     href={`/student/courses/${course.id}`}
                     className="btn-primary w-full text-center text-xs py-2.5 font-bold flex items-center justify-center gap-1.5"
                   >
                     <PlayCircle className="h-4 w-4" />
                     <span>Open Course Syllabus</span>
+                  </Link>
+                  <Link
+                    href={`/student/community/${course.id}`}
+                    className="btn-outline w-full text-center text-xs py-2.5 font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <BookOpen className="h-4 w-4" />
+                    <span>Course Community</span>
                   </Link>
                 </div>
               </div>

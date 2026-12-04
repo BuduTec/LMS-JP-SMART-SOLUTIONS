@@ -1,7 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { CheckCircle2, XCircle, Award, RotateCcw, ArrowRight } from 'lucide-react';
 
@@ -30,7 +30,9 @@ export default async function AssessmentResultsPage({
 
   if (!attemptId) redirect(`/student/assessments/${assessmentId}`);
 
-  // Fetch attempt details
+  // Fetch attempt details — the attempt must belong to the caller
+  // (.eq('student_id', user.id)); correctness comes from the student's
+  // OWN attempt_answers rows, never from question_options (H4).
   const { data: attempt } = await supabase
     .from('assessment_attempts')
     .select(`
@@ -46,11 +48,7 @@ export default async function AssessmentResultsPage({
         id,
         question_id,
         is_correct,
-        marks_awarded,
-        question:questions(
-          question_text,
-          explanation
-        )
+        marks_awarded
       )
     `)
     .eq('id', attemptId)
@@ -58,6 +56,27 @@ export default async function AssessmentResultsPage({
     .single();
 
   if (!attempt) notFound();
+
+  // Explanation text is fetched server-side via the admin client, only
+  // after the attempt's ownership has been verified above. The
+  // student-scoped client never reads the questions table here, so no
+  // answer material can leak through a client-side read.
+  const questionIds = (attempt.answers || []).map((a: any) => a.question_id);
+  let questionTextById: Record<string, { question_text: string; explanation: string | null }> = {};
+  if (questionIds.length > 0) {
+    const adminSupabase = await createAdminClient();
+    const { data: questions } = await adminSupabase
+      .from('questions')
+      .select('id, question_text, explanation')
+      .in('id', questionIds);
+    for (const q of questions || []) {
+      questionTextById[q.id] = { question_text: q.question_text, explanation: q.explanation };
+    }
+  }
+  const answers = (attempt.answers || []).map((ans: any) => ({
+    ...ans,
+    question: questionTextById[ans.question_id] ?? null,
+  }));
 
   const isPassed = attempt.passed;
   const score = attempt.score ?? 0;
@@ -117,11 +136,11 @@ export default async function AssessmentResultsPage({
       </Card>
 
       {/* Question Feedback Breakdown */}
-      {attempt.answers && attempt.answers.length > 0 && (
+      {answers && answers.length > 0 && (
         <div className="space-y-4">
           <h2 className="text-base font-bold text-jpdark">Question Feedback Breakdown</h2>
           <div className="space-y-3">
-            {attempt.answers.map((ans: any, i: number) => (
+            {answers.map((ans: any, i: number) => (
               <div
                 key={ans.id}
                 className={`card-jp p-4 border text-xs space-y-2 ${

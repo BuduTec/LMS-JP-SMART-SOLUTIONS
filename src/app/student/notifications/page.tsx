@@ -6,6 +6,7 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { markNotificationRead } from '@/actions/student';
 import Link from 'next/link';
 import { Notification } from '@/types';
+import { NotificationPreferencesForm } from '@/components/student/NotificationPreferencesForm';
 
 export default async function NotificationsPage() {
   const supabase = await createClient();
@@ -23,6 +24,13 @@ export default async function NotificationsPage() {
 
   const notifications: Notification[] = (notificationsData as unknown as Notification[]) || [];
 
+  // Current preferences (defaults true when no row exists).
+  const { data: prefs } = await supabase
+    .from('notification_preferences')
+    .select('notify_on_reply, notify_on_announcement')
+    .eq('user_id', user.id)
+    .maybeSingle();
+
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       <div>
@@ -31,6 +39,11 @@ export default async function NotificationsPage() {
           Stay updated on your course progress, assessment releases, and academy announcements.
         </p>
       </div>
+
+      <NotificationPreferencesForm
+        notifyOnReply={prefs?.notify_on_reply ?? true}
+        notifyOnAnnouncement={prefs?.notify_on_announcement ?? true}
+      />
 
       <div className="space-y-3">
         {notifications.length > 0 ? (

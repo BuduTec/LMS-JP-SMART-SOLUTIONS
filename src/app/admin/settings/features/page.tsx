@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { updatePlatformSettings } from '@/actions/admin';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Award, HelpCircle, FileCheck, MessageSquare, Video, Tag } from 'lucide-react';
+import { Award, HelpCircle, FileCheck, MessageSquare, Video, Tag, MessagesSquare } from 'lucide-react';
 
 export default async function AdminFeatureFlagsPage() {
   const supabase = await createClient();
@@ -42,6 +42,13 @@ export default async function AdminFeatureFlagsPage() {
       desc: 'Allows students and instructors to ask questions directly below video lessons.',
       icon: MessageSquare,
       enabled: settings?.discussions_enabled ?? false,
+    },
+    {
+      key: 'communities_enabled',
+      name: 'Course Communities',
+      desc: 'Enables private per-course communities: enrolled students can post and reply, moderators pin, lock and remove. Each course gets its community automatically; student discussion itself is toggled per course (talk).',
+      icon: MessagesSquare,
+      enabled: settings?.communities_enabled ?? false,
     },
     {
       key: 'live_classes_enabled',
