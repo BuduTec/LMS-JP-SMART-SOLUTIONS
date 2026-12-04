@@ -1,14 +1,12 @@
 import React from 'react';
 import Link from 'next/link';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { SEEDED_COURSES } from '@/lib/constants';
+import { createClient } from '@/lib/supabase/server';
 import { BookOpen, CheckCircle2, Award, Clock, ArrowRight, PlayCircle } from 'lucide-react';
 import { Progress } from '@/components/ui/progress';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Enrolment, LessonProgress } from '@/types';
 
 export default async function StudentDashboardPage() {
-  const { isConfigured } = getSupabaseConfig();
   const supabase = await createClient();
   const {
     data: { user },
@@ -40,26 +38,14 @@ export default async function StudentDashboardPage() {
     .eq('student_id', user.id)
     .eq('is_active', true);
 
-  let enrolments: Enrolment[] = (enrolmentsData as unknown as Enrolment[]) || [];
-  if (!isConfigured && enrolments.length === 0) {
-    enrolments = SEEDED_COURSES.slice(0, 2).map((course, idx) => ({
-      id: `demo-enrol-${idx + 1}`,
-      student_id: user.id,
-      course_id: course.id,
-      payment_id: null,
-      enrolled_at: '2026-11-02T00:00:00Z',
-      expires_at: null,
-      is_active: true,
-      enrolled_by: null,
-      notes: 'Active Enrolment',
-      course,
-    }));
-  }
+  const enrolments: Enrolment[] = (enrolmentsData as unknown as Enrolment[]) || [];
 
-  // Completed lessons count
+  // Completed lessons count. lesson_progress has NO id column (PK is
+  // (student_id, lesson_id)), so select lesson_id — selecting id errored
+  // and this count always showed 0 (plan B3.12).
   const { count: completedLessonsCount } = await supabase
     .from('lesson_progress')
-    .select('id', { count: 'exact', head: true })
+    .select('lesson_id', { count: 'exact', head: true })
     .eq('student_id', user.id)
     .eq('completed', true);
 
@@ -235,7 +221,7 @@ export default async function StudentDashboardPage() {
           <div className="card-jp p-5 border border-[#D5E1ED] divide-y divide-[#EAF0F6]">
             {recentProgress && recentProgress.length > 0 ? (
               recentProgress.map((item: any) => (
-                <div key={item.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                <div key={`${item.student_id}-${item.lesson_id}`} className="py-3 first:pt-0 last:pb-0 space-y-1">
                   <div className="text-xs font-semibold text-jpdark line-clamp-1">
                     {item.lesson?.title}
                   </div>
