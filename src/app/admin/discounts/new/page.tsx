@@ -1,7 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { SEEDED_COURSES } from '@/lib/constants';
+import { createClient } from '@/lib/supabase/server';
 import { createDiscountCode } from '@/actions/discount';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -10,26 +9,12 @@ import { Label } from '@/components/ui/label';
 import { ArrowLeft, Save } from 'lucide-react';
 
 export default async function NewDiscountCodePage() {
-  const { isConfigured } = getSupabaseConfig();
-  let courses: { id: string; title: string }[] = SEEDED_COURSES.map((c) => ({
-    id: c.id,
-    title: c.title,
-  }));
-
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      const { data: dbCourses } = await supabase
-        .from('courses')
-        .select('id, title')
-        .order('title', { ascending: true });
-      if (dbCourses && dbCourses.length > 0) {
-        courses = dbCourses as { id: string; title: string }[];
-      }
-    } catch {
-      // Fall back to the seeded course list.
-    }
-  }
+  const supabase = await createClient();
+  const { data: dbCourses } = await supabase
+    .from('courses')
+    .select('id, title')
+    .order('title', { ascending: true });
+  const courses: { id: string; title: string }[] = (dbCourses as { id: string; title: string }[]) || [];
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">

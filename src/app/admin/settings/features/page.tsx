@@ -1,27 +1,18 @@
 import React from 'react';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { getStorePlatformSettings } from '@/lib/admin-store';
+import { createClient } from '@/lib/supabase/server';
 import { updatePlatformSettings } from '@/actions/admin';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Award, HelpCircle, FileCheck, MessageSquare, Video, Tag } from 'lucide-react';
 
 export default async function AdminFeatureFlagsPage() {
-  const { isConfigured } = getSupabaseConfig();
-  let settings: any = getStorePlatformSettings();
-
-  if (isConfigured) {
-    const supabase = await createClient();
-    const { data: dbSettings } = await supabase
-      .from('platform_settings')
-      .select('*')
-      .eq('id', 1)
-      .maybeSingle();
-
-    if (dbSettings) {
-      settings = dbSettings;
-    }
-  }
+  const supabase = await createClient();
+  const { data: dbSettings } = await supabase
+    .from('platform_settings')
+    .select('*')
+    .eq('id', 1)
+    .maybeSingle();
+  const settings: any = dbSettings || null;
 
   const features = [
     {

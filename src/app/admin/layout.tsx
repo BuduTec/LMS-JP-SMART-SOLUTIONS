@@ -1,6 +1,5 @@
 import { AdminSidebar } from '@/components/layout/AdminSidebar';
-import { createClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { resolveUserRole } from '@/lib/admin-store';
+import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { ExternalLink } from 'lucide-react';
@@ -10,35 +9,28 @@ export default async function AdminLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { isConfigured } = getSupabaseConfig();
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user && isConfigured) {
+  if (!user) {
     redirect('/login?redirect=/admin/dashboard');
   }
 
-  let role = 'super_admin';
-  let displayName = 'Engr. Emmanuel Elubuduka';
+  // Role comes ONLY from the profiles table, never from the email address.
+  // No profile row, or a non-admin role, means no admin access (fail closed).
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('role, full_name')
+    .eq('id', user.id)
+    .single();
 
-  if (isConfigured && user) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, full_name')
-      .eq('id', user.id)
-      .single();
-
-    const resolvedRole = profile?.role || resolveUserRole(user.email);
-    if (resolvedRole !== 'admin' && resolvedRole !== 'super_admin') {
-      redirect('/student/dashboard');
-    }
-    role = resolvedRole;
-    displayName = profile?.full_name || user.email || displayName;
-  } else if (user) {
-    displayName = user.user_metadata?.full_name || user.email || displayName;
+  if (profile?.role !== 'admin' && profile?.role !== 'super_admin') {
+    redirect('/student/dashboard');
   }
+  const role = profile.role;
+  const displayName = profile?.full_name || user.email || 'Admin';
 
   return (
     <div className="min-h-screen flex bg-slate-50">
