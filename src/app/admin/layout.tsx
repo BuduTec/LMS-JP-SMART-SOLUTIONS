@@ -35,23 +35,23 @@ export default async function AdminLayout({
   return (
     <div className="min-h-screen flex bg-slate-50">
       <AdminSidebar />
-      <div className="flex-1 flex flex-col overflow-x-hidden">
-        <header className="h-16 bg-white border-b border-slate-200 px-8 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="text-sm font-bold text-jpdark">Administration Hub</span>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-jpblue border border-blue-200">
+      <div className="flex-1 flex flex-col overflow-x-hidden min-w-0">
+        <header className="h-16 bg-white border-b border-slate-200 pl-14 pr-4 lg:px-8 flex items-center justify-between">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="text-sm font-bold text-jpdark shrink-0">Administration Hub</span>
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-jpblue border border-blue-200 shrink-0">
               {role.toUpperCase()}
             </span>
           </div>
           <div className="flex items-center gap-4">
             <Link
               href="/student/dashboard"
-              className="text-xs font-semibold text-jpblue hover:underline flex items-center gap-1"
+              className="text-xs font-semibold text-jpblue hover:underline flex items-center gap-1 shrink-0"
             >
-              <span>Student View</span>
+              <span className="hidden sm:inline">Student View</span>
               <ExternalLink className="h-3 w-3" />
             </Link>
-            <div className="text-xs text-jpmuted font-medium">{displayName}</div>
+            <div className="text-xs text-jpmuted font-medium hidden md:block truncate">{displayName}</div>
           </div>
         </header>
         <main className="flex-1 p-6 sm:p-8">{children}</main>
