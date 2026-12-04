@@ -1,4 +1,3 @@
-145 lines
 'use client';
 
 import React, { useEffect, useState, Suspense } from 'react';

@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { toast } from 'sonner';
+import toast from 'react-hot-toast';
 import { initiatePayment } from '@/actions/payment';
 import { validateDiscountCodeAction } from '@/actions/discount';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -164,7 +164,7 @@ export default function CheckoutPage() {
         },
         onClose: function () {
           setInitiating(false);
-          toast.info('Payment window closed. Your payment was not completed.');
+          toast('Payment window closed. Your payment was not completed.');
         },
       });
       handler.openIframe();
