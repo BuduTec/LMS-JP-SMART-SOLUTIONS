@@ -1,20 +1,20 @@
 'use server';
 
-import { createClient, createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { generateSlug } from '@/lib/utils';
-import {
-  appendStoreAuditLog,
-  addStoreCourse,
-  updateStoreCourse,
-  toggleStoreCoursePublish,
-  deleteStoreCourse,
-  addStoreManualEnrolment,
-  toggleStoreStudentActive,
-  updateStorePlatformSettings,
-  addStoreCategory,
-} from '@/lib/admin-store';
+import { requireRole, requireCourseAccess } from '@/lib/roles';
+
+/**
+ * Admin actions (Academy 2.0 Phase 1).
+ *
+ * - Database only: the old in-memory admin store (fake students, fake
+ *   payments, fake metrics) is gone. A failed DB write returns an error;
+ *   it is never silently swallowed while the UI pretends it worked.
+ * - Every action checks the caller's role server-side first (audit H6).
+ *   RLS policies are the backstop. Roles come only from profiles.role.
+ */
 
 export async function createAuditLog(
   action: string,
@@ -22,10 +22,6 @@ export async function createAuditLog(
   resourceId?: string,
   details?: Record<string, unknown>
 ) {
-  appendStoreAuditLog(action, resourceType, resourceId, details);
-  const { isConfigured } = getSupabaseConfig();
-  if (!isConfigured) return;
-
   try {
     const supabase = await createClient();
     const {
@@ -41,62 +37,58 @@ export async function createAuditLog(
       details: details ?? null,
     });
   } catch (err) {
+    // Audit logging must never break the action it records.
     console.error('Failed to log audit event:', err);
   }
 }
 
 export async function createCourse(formData: FormData) {
+  await requireRole(['admin', 'super_admin']);
+
   const title = (formData.get('title') as string)?.trim();
   const shortDescription = (formData.get('shortDescription') as string)?.trim();
   const description = (formData.get('description') as string)?.trim();
   const categoryId = formData.get('categoryId') as string;
   const price = parseFloat(formData.get('price') as string) || null;
+  const currency = (formData.get('currency') as string)?.trim() || 'USD';
+  const durationText = (formData.get('durationText') as string)?.trim() || null;
+  const instructorName = (formData.get('instructorName') as string)?.trim() || null;
   const mode = (formData.get('mode') as string) || 'Online';
   const difficultyLevel = (formData.get('difficultyLevel') as any) || 'intermediate';
 
   if (!title) return { error: 'Course title is required' };
+  if (currency !== 'NGN' && currency !== 'USD') {
+    return { error: 'Currency must be NGN or USD' };
+  }
 
-  const { isConfigured } = getSupabaseConfig();
+  const supabase = await createClient();
+  const slug = generateSlug(title) + '-' + Math.random().toString(36).substring(2, 6);
 
-  // Always update in-memory store so changes reflect immediately
-  addStoreCourse({
-    title,
-    shortDescription,
-    description,
-    categoryId,
-    price,
-    mode,
-    difficultyLevel,
-  });
+  const { data: course, error } = await supabase
+    .from('courses')
+    .insert({
+      title,
+      slug,
+      short_description: shortDescription,
+      description,
+      category_id: categoryId || null,
+      price,
+      currency,
+      duration_text: durationText,
+      instructor_name: instructorName,
+      mode,
+      difficulty_level: difficultyLevel,
+      status: 'draft',
+    })
+    .select('id')
+    .single();
 
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      const slug = generateSlug(title) + '-' + Math.random().toString(36).substring(2, 6);
+  if (error) {
+    return { error: error.message || 'Could not create the course' };
+  }
 
-      const { data: course } = await supabase
-        .from('courses')
-        .insert({
-          title,
-          slug,
-          short_description: shortDescription,
-          description,
-          category_id: categoryId || null,
-          price,
-          currency: 'NGN',
-          mode,
-          difficulty_level: difficultyLevel,
-          status: 'draft',
-        })
-        .select('id')
-        .single();
-
-      if (course) {
-        await createAuditLog('create_course', 'course', course.id, { title, slug });
-      }
-    } catch {
-      // Fallback store already updated
-    }
+  if (course) {
+    await createAuditLog('create_course', 'course', course.id, { title, slug });
   }
 
   revalidatePath('/admin/courses');
@@ -106,47 +98,49 @@ export async function createCourse(formData: FormData) {
 }
 
 export async function updateCourse(courseId: string, formData: FormData) {
+  await requireCourseAccess(courseId);
+
   const title = (formData.get('title') as string)?.trim();
   const shortDescription = (formData.get('shortDescription') as string)?.trim();
   const description = (formData.get('description') as string)?.trim();
   const categoryId = formData.get('categoryId') as string;
   const price = parseFloat(formData.get('price') as string) || null;
+  const currency = (formData.get('currency') as string)?.trim() || 'USD';
+  const durationText = (formData.get('durationText') as string)?.trim() || null;
+  const instructorName = (formData.get('instructorName') as string)?.trim() || null;
   const mode = formData.get('mode') as string;
   const difficultyLevel = formData.get('difficultyLevel') as any;
   const status = formData.get('status') as any;
 
-  updateStoreCourse(courseId, {
-    title,
-    shortDescription,
-    description,
-    categoryId,
-    price,
-    mode: mode || 'Online',
-    difficultyLevel,
-    status: status || 'draft',
-  });
+  if (!title) return { error: 'Course title is required' };
+  if (currency !== 'NGN' && currency !== 'USD') {
+    return { error: 'Currency must be NGN or USD' };
+  }
+  if (status && !['draft', 'coming_soon', 'published', 'archived'].includes(status)) {
+    return { error: 'Invalid course status' };
+  }
 
-  const { isConfigured } = getSupabaseConfig();
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      await supabase
-        .from('courses')
-        .update({
-          title,
-          short_description: shortDescription,
-          description,
-          category_id: categoryId || null,
-          price,
-          mode: mode || 'Online',
-          difficulty_level: difficultyLevel,
-          status: status || 'draft',
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', courseId);
-    } catch {
-      // Fallback store already updated
-    }
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from('courses')
+    .update({
+      title,
+      short_description: shortDescription,
+      description,
+      category_id: categoryId || null,
+      price,
+      currency,
+      duration_text: durationText,
+      instructor_name: instructorName,
+      mode: mode || 'Online',
+      difficulty_level: difficultyLevel,
+      status: status || 'draft',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', courseId);
+
+  if (error) {
+    return { error: error.message || 'Could not update the course' };
   }
 
   revalidatePath('/admin/courses');
@@ -156,22 +150,19 @@ export async function updateCourse(courseId: string, formData: FormData) {
 }
 
 export async function publishCourse(courseId: string, publish: boolean) {
-  toggleStoreCoursePublish(courseId, publish);
+  await requireCourseAccess(courseId);
 
-  const { isConfigured } = getSupabaseConfig();
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      await supabase
-        .from('courses')
-        .update({
-          status: publish ? 'published' : 'draft',
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', courseId);
-    } catch {
-      // Fallback store already updated
-    }
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from('courses')
+    .update({
+      status: publish ? 'published' : 'draft',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', courseId);
+
+  if (error) {
+    return { error: error.message || 'Could not change the course status' };
   }
 
   revalidatePath('/admin/courses');
@@ -180,16 +171,13 @@ export async function publishCourse(courseId: string, publish: boolean) {
 }
 
 export async function deleteCourse(courseId: string) {
-  deleteStoreCourse(courseId);
+  await requireRole(['admin', 'super_admin']);
 
-  const { isConfigured } = getSupabaseConfig();
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      await supabase.from('courses').delete().eq('id', courseId);
-    } catch {
-      // Fallback store already updated
-    }
+  const supabase = await createClient();
+  const { error } = await supabase.from('courses').delete().eq('id', courseId);
+
+  if (error) {
+    return { error: error.message || 'Could not delete the course' };
   }
 
   revalidatePath('/admin/courses');
@@ -197,24 +185,24 @@ export async function deleteCourse(courseId: string) {
 }
 
 export async function createCategory(formData: FormData) {
+  await requireRole(['admin', 'super_admin']);
+
   const name = (formData.get('name') as string)?.trim();
   const description = (formData.get('description') as string)?.trim();
-  if (!name) return;
+  if (!name) return { error: 'Category name is required' };
 
-  addStoreCategory({ name, description });
+  const supabase = await createClient();
+  const { error } = await supabase.from('categories').insert({
+    name,
+    slug: generateSlug(name),
+    description: description || null,
+  });
 
-  const { isConfigured } = getSupabaseConfig();
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      await supabase.from('categories').insert({
-        name,
-        slug: generateSlug(name),
-        description: description || null,
-      });
-    } catch {
-      // Fallback store already updated
+  if (error) {
+    if (error.code === '23505') {
+      return { error: `A category named "${name}" already exists` };
     }
+    return { error: error.message || 'Could not create the category' };
   }
 
   revalidatePath('/admin/categories');
@@ -222,30 +210,27 @@ export async function createCategory(formData: FormData) {
 }
 
 export async function createManualEnrolment(studentId: string, courseId: string, notes?: string) {
-  addStoreManualEnrolment(studentId, courseId, notes);
+  await requireRole(['admin', 'super_admin']);
 
-  const { isConfigured } = getSupabaseConfig();
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-      await supabase.from('enrolments').upsert(
-        {
-          student_id: studentId,
-          course_id: courseId,
-          enrolled_by: user?.id,
-          notes: notes || 'Manual administrative enrolment',
-          is_active: true,
-          enrolled_at: new Date().toISOString(),
-        },
-        { onConflict: 'student_id,course_id' }
-      );
-    } catch {
-      // Fallback store already updated
-    }
+  const { error } = await supabase.from('enrolments').upsert(
+    {
+      student_id: studentId,
+      course_id: courseId,
+      enrolled_by: user?.id,
+      notes: notes || 'Manual administrative enrolment',
+      is_active: true,
+      enrolled_at: new Date().toISOString(),
+    },
+    { onConflict: 'student_id,course_id' }
+  );
+
+  if (error) {
+    return { error: error.message || 'Could not create the enrolment' };
   }
 
   revalidatePath('/admin/enrolments');
@@ -254,19 +239,16 @@ export async function createManualEnrolment(studentId: string, courseId: string,
 }
 
 export async function deactivateStudent(studentId: string, isActive: boolean) {
-  toggleStoreStudentActive(studentId, isActive);
+  await requireRole(['admin', 'super_admin']);
 
-  const { isConfigured } = getSupabaseConfig();
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      await supabase
-        .from('profiles')
-        .update({ is_active: isActive, updated_at: new Date().toISOString() })
-        .eq('id', studentId);
-    } catch {
-      // Fallback store already updated
-    }
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from('profiles')
+    .update({ is_active: isActive, updated_at: new Date().toISOString() })
+    .eq('id', studentId);
+
+  if (error) {
+    return { error: error.message || 'Could not update the student' };
   }
 
   revalidatePath('/admin/students');
@@ -274,27 +256,24 @@ export async function deactivateStudent(studentId: string, isActive: boolean) {
 }
 
 export async function updatePlatformSettings(data: Record<string, any>) {
-  updateStorePlatformSettings(data);
+  await requireRole(['super_admin']);
 
-  const { isConfigured } = getSupabaseConfig();
-  if (isConfigured) {
-    try {
-      const supabase = await createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-      await supabase
-        .from('platform_settings')
-        .update({
-          ...data,
-          updated_at: new Date().toISOString(),
-          updated_by: user?.id,
-        })
-        .eq('id', 1);
-    } catch {
-      // Fallback store already updated
-    }
+  const { error } = await supabase
+    .from('platform_settings')
+    .update({
+      ...data,
+      updated_at: new Date().toISOString(),
+      updated_by: user?.id,
+    })
+    .eq('id', 1);
+
+  if (error) {
+    return { error: error.message || 'Could not update platform settings' };
   }
 
   revalidatePath('/admin/settings');

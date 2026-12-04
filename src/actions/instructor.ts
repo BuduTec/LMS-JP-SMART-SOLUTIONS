@@ -2,6 +2,7 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
+import { requireCourseAccess } from '@/lib/roles';
 
 export async function createAssessment(formData: FormData) {
   const courseId = formData.get('courseId') as string;
@@ -14,6 +15,10 @@ export async function createAssessment(formData: FormData) {
   if (!courseId || !title) {
     return { error: 'Course and title are required' };
   }
+
+  // Instructors may create assessments only for their own courses;
+  // admins and super_admins for any course (audit H6).
+  await requireCourseAccess(courseId);
 
   const supabase = await createClient();
   const { data: assessment, error } = await supabase
@@ -44,6 +49,18 @@ export async function addQuestion(assessmentId: string, questionData: {
   options: { text: string; isCorrect: boolean }[];
 }) {
   const supabase = await createClient();
+
+  // Resolve the assessment's course first so the role check scopes the
+  // instructor to their own courses.
+  const { data: assessment } = await supabase
+    .from('assessments')
+    .select('course_id')
+    .eq('id', assessmentId)
+    .single();
+  if (!assessment?.course_id) {
+    return { error: 'Assessment not found' };
+  }
+  await requireCourseAccess(assessment.course_id);
 
   const { data: q, error: qErr } = await supabase
     .from('questions')

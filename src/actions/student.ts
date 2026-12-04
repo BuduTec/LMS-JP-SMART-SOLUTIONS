@@ -29,7 +29,10 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
     return { error: error.message };
   }
 
-  // Check if all course lessons are now completed
+  // Check if all course lessons are now completed.
+  // lesson_progress has NO id column (PK is (student_id, lesson_id)), so
+  // select lesson_id — selecting id errored and this check never fired
+  // (same bug class as plan B3.12).
   const { data: allLessons } = await supabase
     .from('lessons')
     .select('id')
@@ -38,7 +41,7 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
 
   const { data: completedProgress } = await supabase
     .from('lesson_progress')
-    .select('id')
+    .select('lesson_id')
     .eq('student_id', user.id)
     .eq('course_id', courseId)
     .eq('completed', true);
@@ -49,7 +52,8 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
     allLessons.length > 0 &&
     completedProgress.length >= allLessons.length
   ) {
-    // Record course completion
+    // Record course completion (best-effort: no student INSERT policy on
+    // course_completions — Phase 2 rewires this to record_course_completion()).
     await supabase.from('course_completions').upsert(
       {
         student_id: user.id,

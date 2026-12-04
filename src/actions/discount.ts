@@ -1,9 +1,9 @@
 'use server';
 
-import { createClient, createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { SEEDED_COURSES } from '@/lib/constants';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
+import { requireRole } from '@/lib/roles';
 
 export type DiscountType = 'percentage' | 'fixed';
 export type DiscountAppliesTo = 'all' | 'course';
@@ -41,21 +41,13 @@ function normaliseCode(raw: string | null | undefined): string {
 }
 
 /**
- * Resolve a course price: SEEDED_COURSES first, then the courses DB table.
- * Returns null when the course cannot be found or has no price.
+ * Resolve a course price from the courses table only (Phase 1: no seeded
+ * courses). Returns null when the course cannot be found or has no price.
  */
 async function resolveCoursePrice(courseId: string): Promise<{
   price: number;
   currency: string;
 } | null> {
-  const seeded = SEEDED_COURSES.find((c) => c.id === courseId || c.slug === courseId);
-  if (seeded && typeof seeded.price === 'number') {
-    return { price: seeded.price, currency: seeded.currency || 'NGN' };
-  }
-
-  const { isConfigured } = getSupabaseConfig();
-  if (!isConfigured) return null;
-
   try {
     const adminSupabase = await createAdminClient();
     const { data: course } = await adminSupabase
@@ -94,11 +86,6 @@ export async function validateDiscountCode(
     return { valid: false, error: 'Course not found' };
   }
 
-  const { isConfigured } = getSupabaseConfig();
-  if (!isConfigured) {
-    return { valid: false, error: 'Discount codes are not available right now' };
-  }
-
   // Service-role lookup: discount_codes is admin-only under RLS, and a
   // student must never be able to read the table directly.
   let row: DiscountCodeRow | null = null;
@@ -132,11 +119,7 @@ export async function validateDiscountCode(
     return { valid: false, error: 'This discount code has reached its usage limit' };
   }
   if (row.applies_to === 'course' && row.course_id && row.course_id !== courseId) {
-    // Also allow matching by slug for seeded courses.
-    const seeded = SEEDED_COURSES.find((c) => c.id === courseId || c.slug === courseId);
-    if (!seeded || seeded.id !== row.course_id) {
-      return { valid: false, error: 'This discount code does not apply to this course' };
-    }
+    return { valid: false, error: 'This discount code does not apply to this course' };
   }
 
   const resolved = await resolveCoursePrice(courseId);
@@ -168,8 +151,6 @@ export async function validateDiscountCode(
 
 /** Increment used_count by 1. Called once a payment using the code is created. */
 export async function incrementDiscountCodeUse(discountCodeId: string): Promise<void> {
-  const { isConfigured } = getSupabaseConfig();
-  if (!isConfigured) return;
   try {
     const adminSupabase = await createAdminClient();
     const { data } = await adminSupabase
@@ -188,6 +169,8 @@ export async function incrementDiscountCodeUse(discountCodeId: string): Promise<
 }
 
 export async function createDiscountCode(formData: FormData) {
+  await requireRole(['admin', 'super_admin']);
+
   const code = normaliseCode(formData.get('code') as string);
   const discountType = (formData.get('discount_type') as string) as DiscountType;
   const valueRaw = formData.get('value') as string;
@@ -239,11 +222,6 @@ export async function createDiscountCode(formData: FormData) {
     return { error: 'Valid-from must be before valid-until' };
   }
 
-  const { isConfigured } = getSupabaseConfig();
-  if (!isConfigured) {
-    return { error: 'Database is not configured — discount codes need Supabase' };
-  }
-
   try {
     const supabase = await createClient();
     const { error } = await supabase.from('discount_codes').insert({
@@ -273,29 +251,27 @@ export async function createDiscountCode(formData: FormData) {
 }
 
 export async function toggleDiscountCode(id: string, isActive: boolean) {
-  const { isConfigured } = getSupabaseConfig();
-  if (!isConfigured) return;
-  try {
-    const supabase = await createClient();
-    await supabase
-      .from('discount_codes')
-      .update({ is_active: isActive, updated_at: new Date().toISOString() })
-      .eq('id', id);
-  } catch {
-    // Page revalidation still surfaces the current state.
+  await requireRole(['admin', 'super_admin']);
+
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from('discount_codes')
+    .update({ is_active: isActive, updated_at: new Date().toISOString() })
+    .eq('id', id);
+  if (error) {
+    return { error: error.message || 'Could not update the discount code' };
   }
   revalidatePath('/admin/discounts');
   revalidatePath('/admin/dashboard');
 }
 
 export async function deleteDiscountCode(id: string) {
-  const { isConfigured } = getSupabaseConfig();
-  if (!isConfigured) return;
-  try {
-    const supabase = await createClient();
-    await supabase.from('discount_codes').delete().eq('id', id);
-  } catch {
-    // Page revalidation still surfaces the current state.
+  await requireRole(['admin', 'super_admin']);
+
+  const supabase = await createClient();
+  const { error } = await supabase.from('discount_codes').delete().eq('id', id);
+  if (error) {
+    return { error: error.message || 'Could not delete the discount code' };
   }
   revalidatePath('/admin/discounts');
   revalidatePath('/admin/dashboard');
