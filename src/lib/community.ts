@@ -24,6 +24,8 @@ export type CommunityCourseMeta = {
   title: string;
   talk_enabled: boolean;
   instructor_id: string | null;
+  /** Course lifecycle status: 'draft' | 'published' | 'archived'. */
+  status: string;
 };
 
 export type CommunityAccess = {
@@ -51,6 +53,30 @@ export async function checkIsCourseModerator(courseId: string): Promise<boolean>
 }
 
 /**
+ * Explicit per-course manager check (spec §4.3): is the caller a row
+ * in `community_moderators` for this course? This is deliberately
+ * NARROWER than `is_course_moderator` (which also returns true for
+ * admins and the course instructor). Announcement publishing uses
+ * this check: instructors may NOT publish announcements (spec §4.4),
+ * only admins or an explicitly authorised manager.
+ */
+export async function isExplicitCourseManager(courseId: string, userId: string): Promise<boolean> {
+  try {
+    const adminSupabase = await createAdminClient();
+    const { data } = await adminSupabase
+      .from('community_moderators')
+      .select('id')
+      .eq('course_id', courseId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    return Boolean(data);
+  } catch (err) {
+    console.error('isExplicitCourseManager check failed:', err);
+    return false;
+  }
+}
+
+/**
  * Full access context for one course community. Returns
  * `isMember: false` with `course: null` for a signed-in non-member —
  * callers render the "not enrolled" state from that, with no content.
@@ -69,6 +95,19 @@ export async function getCommunityAccess(courseId: string): Promise<CommunityAcc
     .eq('id', 1)
     .maybeSingle();
   const communitiesEnabled = settings?.communities_enabled ?? false;
+
+  // Suspended accounts (profiles.is_active = false) are denied
+  // community access in this slice (spec §9 lifecycle). The platform
+  // does not enforce is_active at sign-in or in layouts — that is a
+  // documented platform-wide gap; the community slice enforces it.
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('is_active')
+    .eq('id', caller.userId)
+    .maybeSingle();
+  if (profile && profile.is_active === false) {
+    return { userId: caller.userId, isMember: false, isModerator: false, course: null, communitiesEnabled };
+  }
 
   // Membership: active enrolment (own row, readable by the student) OR
   // moderator of this course. Checked BEFORE any course metadata read.
@@ -91,7 +130,7 @@ export async function getCommunityAccess(courseId: string): Promise<CommunityAcc
   const adminSupabase = await createAdminClient();
   const { data: course } = await adminSupabase
     .from('courses')
-    .select('id, title, talk_enabled, instructor_id')
+    .select('id, title, talk_enabled, instructor_id, status')
     .eq('id', courseId)
     .single();
 
@@ -108,6 +147,7 @@ export async function getCommunityAccess(courseId: string): Promise<CommunityAcc
       title: course.title,
       talk_enabled: course.talk_enabled ?? false,
       instructor_id: course.instructor_id ?? null,
+      status: course.status ?? 'draft',
     },
     communitiesEnabled,
   };
