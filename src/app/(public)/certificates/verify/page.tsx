@@ -3,10 +3,11 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ShieldCheck, Search, GraduationCap } from 'lucide-react';
+import { ShieldCheck, Search } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { BrandLogo } from '@/components/BrandLogo';
 
 export default function CertificateVerificationSearchPage() {
   const router = useRouter();
@@ -24,13 +25,8 @@ export default function CertificateVerificationSearchPage() {
     <div className="min-h-screen bg-jplight/60 py-16 px-4 sm:px-6">
       <div className="max-w-xl mx-auto space-y-6">
         <div className="text-center">
-          <Link href="/" className="inline-flex items-center gap-2 mb-4">
-            <div className="h-10 w-10 rounded-xl bg-hero-gradient flex items-center justify-center">
-              <GraduationCap className="h-6 w-6 text-jpcyan" />
-            </div>
-            <span className="font-extrabold text-base tracking-tight text-jpdark">
-              JP SMART SOLUTIONS ACADEMY
-            </span>
+          <Link href="/" className="inline-flex items-center mb-4">
+            <BrandLogo className="h-10" />
           </Link>
           <div className="eyebrow">Credential Verification Registry</div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-jpdark mt-2 tracking-tight">

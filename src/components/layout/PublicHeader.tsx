@@ -3,8 +3,9 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Menu, X, BookOpen, Phone, ChevronRight, GraduationCap } from 'lucide-react';
+import { Menu, X, BookOpen, Phone, ChevronRight } from 'lucide-react';
 import { SITE_CONFIG } from '@/lib/constants';
+import { BrandLogo } from '@/components/BrandLogo';
 
 const NAV_LINKS = [
   { name: 'Home', href: '/' },
@@ -45,18 +46,11 @@ export function PublicHeader() {
 
       {/* Main navigation */}
       <div className="container-jp flex items-center justify-between h-20">
-        <Link href="/" className="flex items-center gap-3 group">
-          <div className="h-11 w-11 rounded-xl bg-hero-gradient flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-            <GraduationCap className="h-6 w-6 text-jpcyan" />
-          </div>
-          <div className="flex flex-col">
-            <span className="font-extrabold text-base tracking-tight text-jpdark group-hover:text-jpblue transition-colors">
-              JP SMART SOLUTIONS
-            </span>
-            <span className="text-xs font-semibold tracking-wider text-jpblue uppercase">
-              Engineering Academy
-            </span>
-          </div>
+        <Link href="/" className="flex flex-col items-start group">
+          <BrandLogo className="h-11" />
+          <span className="text-xs font-semibold tracking-wider text-jpblue uppercase mt-1">
+            Engineering Academy
+          </span>
         </Link>
 
         {/* Desktop Links */}

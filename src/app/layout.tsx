@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import { ToasterProvider } from '@/components/providers/ToasterProvider';
-import { SITE_CONFIG } from '@/lib/constants';
+import { SITE_CONFIG, BRAND } from '@/lib/constants';
 
 export const metadata: Metadata = {
   title: {
@@ -11,7 +11,9 @@ export const metadata: Metadata = {
   description: SITE_CONFIG.description,
   metadataBase: new URL(SITE_CONFIG.url),
   icons: {
-    icon: '/favicon.ico',
+    // No public/favicon.ico exists in the repo; the JP mark (blue square
+    // with white "JP") is hosted in the public site-assets bucket.
+    icon: BRAND.favicon,
   },
   openGraph: {
     type: 'website',
