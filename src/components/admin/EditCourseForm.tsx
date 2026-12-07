@@ -35,7 +35,7 @@ export function EditCourseForm({
         <CardTitle className="text-xl font-extrabold text-jpdark">Edit Course Details</CardTitle>
       </CardHeader>
       <CardContent>
-        <form action={formAction} className="space-y-4">
+        <form action={formAction} encType="multipart/form-data" className="space-y-4">
           {state?.error && (
             <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-semibold text-rose-700">
               {state.error}
@@ -69,6 +69,31 @@ export function EditCourseForm({
               rows={4}
               defaultValue={course.description || ''}
             />
+          </div>
+
+          {course.image_url ? (
+            <div className="space-y-1.5">
+              <Label>Current Course Image</Label>
+              {/* Plain <img>: image_url is admin-controlled and can point at any
+                  HTTPS host, while next/image only allows the remotePatterns
+                  in next.config.ts. */}
+              <img
+                src={course.image_url}
+                alt={course.title}
+                className="w-full max-w-sm aspect-[16/10] object-cover rounded-xl border border-slate-200"
+              />
+            </div>
+          ) : null}
+
+          <div className="space-y-1.5">
+            <Label htmlFor="image">
+              Course Image{course.image_url ? ' (replace)' : ''}
+            </Label>
+            <Input id="image" name="image" type="file" accept="image/*" />
+            <p className="text-xs text-jpmuted">
+              Optional. PNG, JPG or WebP, up to 5 MB.
+              {course.image_url ? ' Leave empty to keep the current image.' : ''}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

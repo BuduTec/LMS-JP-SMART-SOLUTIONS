@@ -1,6 +1,6 @@
 'use server';
 
-import { createClient } from '@/lib/supabase/server';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { generateSlug } from '@/lib/utils';
@@ -49,6 +49,56 @@ export async function createAuditLog(
 }
 
 /**
+ * Course image uploads (7 Dec 2026) — Supabase Storage bucket
+ * "course-images" (public, see supabase/migrations/
+ * 20261207000001_create_course_images_bucket.sql). Uploads run through the
+ * service role so no storage INSERT policy is needed; the service role key
+ * never leaves the server. Validation is image/* MIME and max 5 MB — anything
+ * else returns a clear error and no file is stored. The returned public URL
+ * is saved on courses.image_url, which the public course card renders.
+ * Replacing an image leaves the old file in storage (orphaned); deletion
+ * is intentionally not implemented.
+ */
+const COURSE_IMAGE_BUCKET = 'course-images';
+const MAX_COURSE_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+const COURSE_IMAGE_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+};
+
+async function uploadCourseImage(file: File): Promise<{ url: string } | { error: string }> {
+  if (!file.type.startsWith('image/')) {
+    return { error: 'Course image must be an image file (PNG, JPG, WebP, etc.).' };
+  }
+  if (file.size > MAX_COURSE_IMAGE_BYTES) {
+    return { error: 'Course image must be 5 MB or smaller.' };
+  }
+  const nameParts = file.name.split('.');
+  const fallbackExt =
+    nameParts.length > 1
+      ? nameParts.pop()!.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
+      : 'jpg';
+  const ext = COURSE_IMAGE_EXTENSIONS[file.type] ?? fallbackExt;
+  const path = `${crypto.randomUUID()}.${ext}`;
+
+  const admin = await createAdminClient();
+  const { error } = await admin.storage.from(COURSE_IMAGE_BUCKET).upload(path, file, {
+    contentType: file.type,
+    cacheControl: '3600',
+    upsert: false,
+  });
+  if (error) {
+    return { error: error.message || 'Could not upload the course image.' };
+  }
+  const { data } = admin.storage.from(COURSE_IMAGE_BUCKET).getPublicUrl(path);
+  return { url: data.publicUrl };
+}
+
+/**
  * Create a course (admin / super_admin only).
  *
  * Wired with useActionState on the admin new-course form, so the signature
@@ -82,6 +132,16 @@ export async function createCourse(
     return { error: 'Currency must be NGN or USD' };
   }
 
+  // Optional course image: validate + upload to Supabase Storage and store
+  // the public URL on the new course. No file = image_url stays null.
+  let imageUrl: string | null = null;
+  const imageFile = formData.get('image');
+  if (imageFile instanceof File && imageFile.size > 0) {
+    const uploaded = await uploadCourseImage(imageFile);
+    if ('error' in uploaded) return { error: uploaded.error };
+    imageUrl = uploaded.url;
+  }
+
   const supabase = await createClient();
   const slug = generateSlug(title) + '-' + Math.random().toString(36).substring(2, 6);
 
@@ -100,6 +160,7 @@ export async function createCourse(
       mode,
       difficulty_level: difficultyLevel,
       talk_enabled: talkEnabled,
+      image_url: imageUrl,
       status: 'draft',
     })
     .select('id')
@@ -155,6 +216,17 @@ export async function updateCourse(
     return { error: 'Invalid course status' };
   }
 
+  // Optional replacement image: validate + upload, and set image_url to the
+  // new public URL. No new file = keep the existing image_url (it is not
+  // included in the update, so the stored value is untouched).
+  let imageUrl: string | undefined;
+  const imageFile = formData.get('image');
+  if (imageFile instanceof File && imageFile.size > 0) {
+    const uploaded = await uploadCourseImage(imageFile);
+    if ('error' in uploaded) return { error: uploaded.error };
+    imageUrl = uploaded.url;
+  }
+
   const supabase = await createClient();
   const { error } = await supabase
     .from('courses')
@@ -171,6 +243,7 @@ export async function updateCourse(
       difficulty_level: difficultyLevel,
       status: status || 'draft',
       talk_enabled: talkEnabled,
+      ...(imageUrl !== undefined ? { image_url: imageUrl } : {}),
       updated_at: new Date().toISOString(),
     })
     .eq('id', courseId);
