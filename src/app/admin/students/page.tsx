@@ -45,7 +45,7 @@ export default async function AdminStudentsPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {(students || []).map((student: any) => {
-                const toggleActive = deactivateStudent.bind(null, student.id, !student.is_active);
+                const toggleActive = async () => { await deactivateStudent(student.id, !student.is_active); };
                 const enrolmentCount =
                   student.enrolments?.[0]?.count ?? student.enrolment_count ?? 0;
 

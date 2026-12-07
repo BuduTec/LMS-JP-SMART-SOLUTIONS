@@ -2,7 +2,7 @@
 
 import { createClient, createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
-import { validateDiscountCode, incrementDiscountCodeUse } from './discount';
+import { validateDiscountCode, incrementDiscountCodeUse, type DiscountValidation } from './discount';
 import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
 
 // Paystack keys required for checkout. There is NO simulated payment path
@@ -41,13 +41,18 @@ export async function initiatePayment(courseId: string, discountCode?: string) {
 
   // A discount code is always re-validated server-side here; the amount the
   // client shows is never trusted. On failure no payment is created.
-  let discount = null;
+  // validateDiscountCode returns a flat discriminated union: { valid: true,
+  // code, discountType, value, originalAmount, discountAmount, amount,
+  // currency, courseId, discountCodeId } | { valid: false, error }.
+  // There is no `discountCode` property on the result — the old code read
+  // one, so every valid code was rejected as "Invalid discount code".
+  let discount: DiscountValidation | null = null;
   if (discountCode) {
     const validation = await validateDiscountCode(discountCode, courseId);
-    if (validation.error || !validation.discountCode) {
-      return { error: validation.error || 'Invalid discount code' };
+    if (!validation.valid) {
+      return { error: validation.error };
     }
-    discount = validation.discountCode;
+    discount = validation;
   }
 
   // Fetch course details from Supabase
@@ -87,7 +92,7 @@ export async function initiatePayment(courseId: string, discountCode?: string) {
       payment_reference: reference,
       status: 'pending',
       discount_code: discount?.code ?? null,
-      discount_amount: discount?.discount ?? null,
+      discount_amount: discount?.discountAmount ?? null,
     })
     .select('id')
     .single();

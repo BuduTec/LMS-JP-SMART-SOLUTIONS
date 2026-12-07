@@ -68,8 +68,8 @@ export default async function AdminDiscountsPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {codes.map((code) => {
-                const toggleAction = toggleDiscountCode.bind(null, code.id, !code.is_active);
-                const deleteAction = deleteDiscountCode.bind(null, code.id);
+                const toggleAction = async () => { await toggleDiscountCode(code.id, !code.is_active); };
+                const deleteAction = async () => { await deleteDiscountCode(code.id); };
                 const expired = code.valid_until ? new Date(code.valid_until) < new Date() : false;
                 const maxedOut = code.max_uses !== null && code.used_count >= code.max_uses;
 

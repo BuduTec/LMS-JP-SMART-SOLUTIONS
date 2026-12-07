@@ -96,7 +96,7 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
   const maskedEmail = maskEmail(user.email || '');
 
   // Bound server action for mark as complete button
-  const completeAction = markLessonComplete.bind(null, lessonId, resolvedCourseId);
+  const completeAction = async () => { await markLessonComplete(lessonId, resolvedCourseId); };
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
