@@ -31,7 +31,7 @@ export function AnnouncementActions({
   return (
     <div className="flex flex-wrap items-center gap-2">
       {!published && (
-        <form action={publishAnnouncementNow.bind(null, id)}>
+        <form action={async () => { await publishAnnouncementNow(id); }}>
           <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
             <Megaphone className="h-3.5 w-3.5" />
             <span>Publish now</span>
@@ -39,20 +39,20 @@ export function AnnouncementActions({
         </form>
       )}
       {published && (
-        <form action={unpublishAnnouncement.bind(null, id)}>
+        <form action={async () => { await unpublishAnnouncement(id); }}>
           <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
             <EyeOff className="h-3.5 w-3.5" />
             <span>Unpublish</span>
           </Button>
         </form>
       )}
-      <form action={setAnnouncementPinned.bind(null, id, !isPinned)}>
+      <form action={async () => { await setAnnouncementPinned(id, !isPinned); }}>
         <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
           <Pin className="h-3.5 w-3.5" />
           <span>{isPinned ? 'Unpin' : 'Pin'}</span>
         </Button>
       </form>
-      <form action={setAnnouncementArchived.bind(null, id, !isArchived)}>
+      <form action={async () => { await setAnnouncementArchived(id, !isArchived); }}>
         <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
           <Archive className="h-3.5 w-3.5" />
           <span>{isArchived ? 'Unarchive' : 'Archive'}</span>
@@ -60,7 +60,7 @@ export function AnnouncementActions({
       </form>
       {confirmingDelete ? (
         <span className="flex items-center gap-2">
-          <form action={deleteAnnouncement.bind(null, id)}>
+          <form action={async () => { await deleteAnnouncement(id); }}>
             <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700">
               Confirm delete
             </Button>

@@ -170,7 +170,7 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
               <EditReplyToggle replyId={reply.id} postId={post.id} courseId={course.id} body={reply.body} />
             )}
             {!isDeleted && canMarkAnswered && !post.is_answered && (
-              <form action={markAnswered.bind(null, post.id, course.id, reply.id)}>
+              <form action={async () => { await markAnswered(post.id, course.id, reply.id); }}>
                 <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   <span>Mark as accepted answer</span>
@@ -178,7 +178,7 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
               </form>
             )}
             {canDeleteReply && !isDeleted && (
-              <form action={deleteReply.bind(null, reply.id, course.id)}>
+              <form action={async () => { await deleteReply(reply.id, course.id); }}>
                 <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700 flex items-center gap-1">
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Delete reply</span>
@@ -186,7 +186,7 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
               </form>
             )}
             {isDeleted && access.isModerator && (
-              <form action={restoreReply.bind(null, reply.id, course.id)}>
+              <form action={async () => { await restoreReply(reply.id, course.id); }}>
                 <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
                   Restore reply
                 </Button>
@@ -271,7 +271,7 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
               <EditPostToggle postId={post.id} courseId={course.id} title={post.title} body={post.body} />
             )}
             {!post.deleted_at && canMarkAnswered && post.is_answered && (
-              <form action={markAnswered.bind(null, post.id, course.id, null)}>
+              <form action={async () => { await markAnswered(post.id, course.id, null); }}>
                 <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>Reopen discussion</span>
@@ -280,12 +280,12 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
             )}
             {access.isModerator && (
               <>
-                <form action={pinPost.bind(null, post.id, course.id)}>
+                <form action={async () => { await pinPost(post.id, course.id); }}>
                   <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
                     {post.is_pinned ? 'Unpin' : 'Pin'}
                   </Button>
                 </form>
-                <form action={lockPost.bind(null, post.id, course.id)}>
+                <form action={async () => { await lockPost(post.id, course.id); }}>
                   <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
                     {post.is_locked ? 'Unlock' : 'Lock'}
                   </Button>
@@ -293,7 +293,7 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
               </>
             )}
             {canDeletePost && !post.deleted_at && (
-              <form action={deletePost.bind(null, post.id, course.id, true)}>
+              <form action={async () => { await deletePost(post.id, course.id, true); }}>
                 <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700 flex items-center gap-1">
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Delete post</span>
@@ -301,7 +301,7 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
               </form>
             )}
             {post.deleted_at && access.isModerator && (
-              <form action={restorePost.bind(null, post.id, course.id)}>
+              <form action={async () => { await restorePost(post.id, course.id); }}>
                 <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
                   Restore post
                 </Button>

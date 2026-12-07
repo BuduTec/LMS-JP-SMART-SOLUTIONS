@@ -18,6 +18,13 @@ import { writeAuditLog } from '@/lib/audit';
  */
 
 /**
+ * State returned by admin form actions wired with useActionState.
+ * A single object type with optional fields (not a union) so forms can
+ * read state.error / state.success without union-narrowing.
+ */
+export type FormActionState = { error?: string; success?: string };
+
+/**
  * Exported audit-log action (audit fix, 4 Dec 2026).
  *
  * Previously this had NO role check: any signed-in user could call it
@@ -91,7 +98,17 @@ async function uploadCourseImage(file: File): Promise<{ url: string } | { error:
   return { url: data.publicUrl };
 }
 
-export async function createCourse(formData: FormData) {
+/**
+ * Create a course (admin / super_admin only).
+ *
+ * Wired with useActionState on the admin new-course form, so the signature
+ * is (prevState, formData). On success it redirects to the course list;
+ * on failure it returns { error } for the form to display.
+ */
+export async function createCourse(
+  prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
   const caller = await requireRole(['admin', 'super_admin']);
 
   const title = (formData.get('title') as string)?.trim();
@@ -163,7 +180,19 @@ export async function createCourse(formData: FormData) {
   redirect('/admin/courses');
 }
 
-export async function updateCourse(courseId: string, formData: FormData) {
+/**
+ * Update a course (admin / super_admin only, or its instructor).
+ *
+ * Wired with useActionState on the admin edit-course form, so the signature
+ * is (courseId, prevState, formData) — the edit page binds courseId first.
+ * Returns { error } on failure and { success } on success for the form
+ * to display.
+ */
+export async function updateCourse(
+  courseId: string,
+  prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
   await requireCourseAccess(courseId);
 
   const title = (formData.get('title') as string)?.trim();
@@ -227,6 +256,7 @@ export async function updateCourse(courseId: string, formData: FormData) {
   revalidatePath(`/admin/courses/${courseId}`);
   revalidatePath('/admin/dashboard');
   revalidatePath('/courses');
+  return { success: 'Course updated' };
 }
 
 export async function publishCourse(courseId: string, publish: boolean) {

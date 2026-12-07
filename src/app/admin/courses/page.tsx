@@ -58,7 +58,7 @@ export default async function AdminCoursesPage() {
             <tbody className="divide-y divide-slate-100">
               {courses.map((course) => {
                 const isPublished = course.status === 'published';
-                const togglePublishAction = publishCourse.bind(null, course.id, !isPublished);
+                const togglePublishAction = async () => { await publishCourse(course.id, !isPublished); };
 
                 return (
                   <tr key={course.id} className="hover:bg-slate-50/70 transition-colors">

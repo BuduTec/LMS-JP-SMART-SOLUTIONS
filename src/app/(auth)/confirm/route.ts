@@ -1,5 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { createServerClient, type EmailOtpType } from '@supabase/ssr';
+import { createServerClient, type CookieOptions } from '@supabase/ssr';
+import type { EmailOtpType } from '@supabase/supabase-js';
+import { getSupabaseConfig } from '@/lib/supabase/server';
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
@@ -13,17 +15,18 @@ export async function GET(request: NextRequest) {
   redirectTo.searchParams.delete('type');
 
   if (token_hash && type) {
-    const supabaseUrl =
-      process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || 'https://wloxgtyqwktyksgqiitu.supabase.co';
-    const supabaseAnonKey =
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Indsb3hndHlxd2t0eWtzZ3FpaXR1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3MzA1MDg4MDAsImV4cCI6MjA0NjA4NDgwMH0.placeholder-anon-key';
-    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+    // Fail closed (audit, 7 Dec 2026): getSupabaseConfig() throws when
+    // the variables are missing. The old code fell back to a hardcoded
+    // project URL and a placeholder anon key that can never authenticate,
+    // so every confirmation failed with a misleading error instead of a
+    // clear configuration error. That fallback is deleted.
+    const { url, anonKey } = getSupabaseConfig();
+    const supabase = createServerClient(url, anonKey, {
       cookies: {
         getAll() {
           return request.cookies.getAll();
         },
-        setAll(cookiesToSet) {
+        setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
           cookiesToSet.forEach(({ name, value }) =>
             request.cookies.set(name, value)
           );

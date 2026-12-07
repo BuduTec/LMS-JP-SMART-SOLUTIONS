@@ -70,19 +70,29 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Lesson not found' }, { status: 404 });
   }
 
+  // 1b. Unpublished lessons must not issue video tokens to students
+  // (audit fix, 7 Dec 2026): the lessons RLS SELECT policy has no
+  // is_published filter, so without this an enrolled student could read
+  // an unpublished lesson and get a token for it. Admins / super_admins /
+  // instructors may still preview an unpublished lesson's video before
+  // publishing it.
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .single();
+
+  const isPrivileged =
+    profile?.role === 'admin' ||
+    profile?.role === 'super_admin' ||
+    profile?.role === 'instructor';
+
+  if (!lesson.is_published && !isPrivileged) {
+    return NextResponse.json({ error: 'Lesson not found' }, { status: 404 });
+  }
+
   // 2. If not a free-preview lesson, verify enrolment
   if (!lesson.is_preview) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-
-    const isPrivileged =
-      profile?.role === 'admin' ||
-      profile?.role === 'super_admin' ||
-      profile?.role === 'instructor';
-
     if (!isPrivileged) {
       const { data: enrolment } = await supabase
         .from('enrolments')

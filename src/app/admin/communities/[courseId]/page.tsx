@@ -163,20 +163,20 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
                       </Link>
                     )}
                     {reportedPost && (
-                      <form action={deletePost.bind(null, reportedPost.id, course.id)}>
+                      <form action={async () => { await deletePost(reportedPost.id, course.id, false); }}>
                         <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700">
                           Delete post
                         </Button>
                       </form>
                     )}
                     {reportedReply && (
-                      <form action={deleteReply.bind(null, reportedReply.id, course.id)}>
+                      <form action={async () => { await deleteReply(reportedReply.id, course.id); }}>
                         <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700">
                           Delete reply
                         </Button>
                       </form>
                     )}
-                    <form action={resolveReport.bind(null, report.id, course.id)}>
+                    <form action={async () => { await resolveReport(report.id, course.id); }}>
                       <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         <span>Resolve report</span>
@@ -211,7 +211,7 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
                       Added {new Date(m.created_at).toLocaleDateString()}
                     </p>
                   </div>
-                  <form action={removeManager.bind(null, course.id, m.user_id)}>
+                  <form action={async () => { await removeManager(course.id, m.user_id); }}>
                     <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700 flex items-center gap-1">
                       <UserMinus className="h-3.5 w-3.5" />
                       <span>Remove</span>
@@ -275,25 +275,25 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
                     {postReplies.length} {postReplies.length === 1 ? 'reply' : 'replies'}
                   </p>
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                    <form action={pinPost.bind(null, post.id, course.id)}>
+                    <form action={async () => { await pinPost(post.id, course.id); }}>
                       <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
                         {post.is_pinned ? 'Unpin' : 'Pin'}
                       </Button>
                     </form>
-                    <form action={lockPost.bind(null, post.id, course.id)}>
+                    <form action={async () => { await lockPost(post.id, course.id); }}>
                       <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
                         {post.is_locked ? 'Unlock' : 'Lock'}
                       </Button>
                     </form>
                     {post.deleted_at ? (
-                      <form action={restorePost.bind(null, post.id, course.id)}>
+                      <form action={async () => { await restorePost(post.id, course.id); }}>
                         <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
                           <RotateCcw className="h-3.5 w-3.5" />
                           <span>Restore post</span>
                         </Button>
                       </form>
                     ) : (
-                      <form action={deletePost.bind(null, post.id, course.id)}>
+                      <form action={async () => { await deletePost(post.id, course.id, false); }}>
                         <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700 flex items-center gap-1">
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>Remove post</span>
@@ -326,13 +326,13 @@ export default async function AdminCommunityDetailPage({ params }: AdminCommunit
                             {post.accepted_reply_id === reply.id ? ' · Accepted answer' : ''}
                           </p>
                           {reply.deleted_at ? (
-                            <form action={restoreReply.bind(null, reply.id, course.id)}>
+                            <form action={async () => { await restoreReply(reply.id, course.id); }}>
                               <Button type="submit" variant="outline" className="text-[11px] py-1 px-2.5 font-bold">
                                 Restore reply
                               </Button>
                             </form>
                           ) : (
-                            <form action={deleteReply.bind(null, reply.id, course.id)}>
+                            <form action={async () => { await deleteReply(reply.id, course.id); }}>
                               <Button type="submit" variant="outline" className="text-[11px] py-1 px-2.5 font-bold text-red-600 hover:text-red-700">
                                 Remove reply
                               </Button>

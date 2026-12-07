@@ -154,7 +154,7 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
                     {new Date(a.published_at).toLocaleString()}
                   </p>
                   {!isRead && (
-                    <form action={markAnnouncementRead.bind(null, a.id)}>
+                    <form action={async () => { await markAnnouncementRead(a.id); }}>
                       <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
                         <Eye className="h-3.5 w-3.5" />
                         <span>Mark as read</span>

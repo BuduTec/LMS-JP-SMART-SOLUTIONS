@@ -36,10 +36,10 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   // Do not advertise the framework (pen test PT-4): removes `X-Powered-By: Next.js`.
   poweredByHeader: false,
-  typescript: {
-    // Allows production build to succeed while maintaining strict local DX
-    ignoreBuildErrors: true,
-  },
+  // Type errors fail the build (audit fix, 7 Dec 2026): the 71 type
+  // errors found in the 7 Dec audit were fixed, so the build no longer
+  // ignores them. If a type error appears, fix it rather than
+  // re-adding typescript.ignoreBuildErrors.
   eslint: {
     // Allows production build to succeed without ESLint config halting compilation
     ignoreDuringBuilds: true,
