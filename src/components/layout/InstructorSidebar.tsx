@@ -10,9 +10,9 @@ import {
   CheckCircle2,
   Settings,
   LogOut,
-  GraduationCap,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { BrandLogo } from '@/components/BrandLogo';
 import toast from 'react-hot-toast';
 
 export function InstructorSidebar() {
@@ -39,17 +39,10 @@ export function InstructorSidebar() {
     <aside className="w-64 bg-white border-r border-[#E1EBF5] min-h-screen flex flex-col">
       {/* Brand Header */}
       <div className="p-6 border-b border-[#E1EBF5]">
-        <Link href="/" className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-hero-gradient flex items-center justify-center shadow-md">
-            <GraduationCap className="h-5 w-5 text-jpcyan" />
-          </div>
-          <div>
-            <div className="font-extrabold text-sm text-jpdark leading-none">
-              JP SMART
-            </div>
-            <div className="text-[10px] font-bold text-jpblue uppercase tracking-wider mt-0.5">
-              Instructor Hub
-            </div>
+        <Link href="/" className="flex flex-col items-start gap-1.5">
+          <BrandLogo className="h-9" />
+          <div className="text-[10px] font-bold text-jpblue uppercase tracking-wider">
+            Instructor Hub
           </div>
         </Link>
       </div>

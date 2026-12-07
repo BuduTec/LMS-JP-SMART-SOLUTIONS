@@ -36,6 +36,20 @@ export const SITE_CONFIG = {
   defaultCountry: 'NG',
 } as const;
 
+export const BRAND = {
+  // JP Smart Solutions logo + favicon, hosted in the public "site-assets"
+  // Supabase Storage bucket (migration 20261207000002). The logo is the
+  // real JP mark taken from JP's Green Friday flyer (Dec 2026) — blue
+  // square with white "JP" + blue "Smart Solutions Ltd" text on white.
+  // The files are fixed brand assets uploaded once by an operator; they
+  // are NOT user-uploaded content, so they do not go through the
+  // course-images bucket. Use BRAND.logo2x (2x) for crisp rendering on
+  // retina displays; BRAND.logo is the 1x file.
+  logo: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-logo.png',
+  logo2x: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-logo@2x.png',
+  favicon: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-favicon.png',
+} as const;
+
 export const COURSE_DIFFICULTIES = [
   { value: 'beginner', label: 'Beginner' },
   { value: 'intermediate', label: 'Intermediate' },

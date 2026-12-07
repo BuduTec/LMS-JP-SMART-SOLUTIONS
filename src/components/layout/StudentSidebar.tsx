@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   Settings,
   LogOut,
-  GraduationCap,
   Bell,
   Menu,
   X,
@@ -18,6 +17,7 @@ import {
   MessagesSquare,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { BrandLogo } from '@/components/BrandLogo';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
 
@@ -85,17 +85,10 @@ export function StudentSidebar({ certificatesEnabled = false, communitiesEnabled
       <aside className={`fixed inset-y-0 left-0 z-50 flex min-h-screen w-64 flex-col border-r border-[#E1EBF5] bg-white transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
         {/* Brand Header */}
         <div className="flex items-center justify-between border-b border-[#E1EBF5] p-6">
-          <Link href="/" className="flex items-center gap-3" onClick={closeDrawer}>
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-hero-gradient shadow-md">
-              <GraduationCap className="h-5 w-5 text-jpcyan" />
-            </div>
-            <div>
-              <div className="text-sm font-extrabold leading-none text-jpdark">
-                JP SMART
-              </div>
-              <div className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-jpblue">
-                Student Portal
-              </div>
+          <Link href="/" className="flex flex-col items-start gap-1.5" onClick={closeDrawer}>
+            <BrandLogo className="h-9" />
+            <div className="text-[10px] font-bold uppercase tracking-wider text-jpblue">
+              Student Portal
             </div>
           </Link>
           <button

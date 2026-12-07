@@ -1,7 +1,8 @@
 import React from 'react';
 import Link from 'next/link';
-import { Phone, Mail, MapPin, GraduationCap, ArrowUpRight } from 'lucide-react';
+import { Phone, Mail, MapPin, ArrowUpRight } from 'lucide-react';
 import { SITE_CONFIG, COURSE_CATEGORIES } from '@/lib/constants';
+import { BrandLogo } from '@/components/BrandLogo';
 
 export function PublicFooter() {
   const currentYear = new Date().getFullYear();
@@ -12,18 +13,11 @@ export function PublicFooter() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-10">
           {/* Brand Column */}
           <div className="lg:col-span-2 space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-xl bg-hero-gradient flex items-center justify-center shadow-inner">
-                <GraduationCap className="h-6 w-6 text-jpcyan" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-base tracking-tight text-white">
-                  JP SMART SOLUTIONS
-                </h3>
-                <p className="text-xs font-semibold tracking-wider text-jpcyan uppercase">
-                  Engineering Academy
-                </p>
-              </div>
+            <div className="flex flex-col items-start gap-2">
+              <BrandLogo className="h-10" onDark />
+              <p className="text-xs font-semibold tracking-wider text-jpcyan uppercase">
+                Engineering Academy
+              </p>
             </div>
             <p className="text-sm text-slate-300 leading-relaxed max-w-sm">
               Nigeria&apos;s specialized technical academy offering hands-on training in ETAP software, power system analysis, relay protection, and solar PV engineering.
