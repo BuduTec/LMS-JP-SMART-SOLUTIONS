@@ -28,7 +28,7 @@ export default async function NewCoursePage() {
           <CardTitle className="text-xl font-extrabold text-jpdark">Create New Engineering Course</CardTitle>
         </CardHeader>
         <CardContent>
-          <form action={createCourse as any} className="space-y-4">
+          <form action={createCourse as any} encType="multipart/form-data" className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="title">Course Title</Label>
               <Input
@@ -56,6 +56,14 @@ export default async function NewCoursePage() {
                 rows={4}
                 placeholder="Detailed curriculum overview, industrial applications, learning outcomes..."
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="image">Course Image</Label>
+              <Input id="image" name="image" type="file" accept="image/*" />
+              <p className="text-xs text-jpmuted">
+                Optional. PNG, JPG or WebP, up to 5 MB. Shown on the course card.
+              </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
