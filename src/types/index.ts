@@ -42,6 +42,8 @@ export interface Course {
   category?: Category;
   instructor_id: string | null;
   instructor?: Profile;
+  /** Display name entered by admins (DB column instructor_name). The DB type has it; it was missing here, which hid real mistakes. */
+  instructor_name: string | null;
   status: CourseStatus;
   price: number | null;
   currency: string;

@@ -98,8 +98,8 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
   const modules = ((course.modules || []) as Module[]).sort((a, b) => a.sort_order - b.sort_order);
   const totalLessons = modules.reduce((n, m) => n + (m.lessons?.length || 0), 0);
 
-  const duplicateAction = duplicateCourse.bind(null, course.id);
-  const addModuleAction = createModule.bind(null, course.id);
+  const duplicateAction = async () => { await duplicateCourse(course.id); };
+  const addModuleAction = async (formData: FormData) => { await createModule(course.id, formData); };
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
@@ -157,11 +157,11 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
         )}
         {modules.map((mod, modIdx) => {
           const lessons = (mod.lessons || []).sort((a, b) => a.sort_order - b.sort_order);
-          const updateModuleAction = updateModule.bind(null, mod.id);
-          const deleteModuleAction = deleteModule.bind(null, mod.id);
-          const moveModuleUp = moveModule.bind(null, mod.id, 'up');
-          const moveModuleDown = moveModule.bind(null, mod.id, 'down');
-          const addLessonAction = createLesson.bind(null, mod.id);
+          const updateModuleAction = async (formData: FormData) => { await updateModule(mod.id, formData); };
+          const deleteModuleAction = async () => { await deleteModule(mod.id); };
+          const moveModuleUp = async () => { await moveModule(mod.id, 'up'); };
+          const moveModuleDown = async () => { await moveModule(mod.id, 'down'); };
+          const addLessonAction = async (formData: FormData) => { await createLesson(mod.id, formData); };
           return (
             <Card key={mod.id} className="border border-slate-200 bg-white">
               <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -215,10 +215,10 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                 {/* Lessons */}
                 <div className="space-y-3">
                   {lessons.map((lesson: any) => {
-                    const updateLessonAction = updateLesson.bind(null, lesson.id);
-                    const deleteLessonAction = deleteLesson.bind(null, lesson.id);
-                    const moveLessonUp = moveLesson.bind(null, lesson.id, 'up');
-                    const moveLessonDown = moveLesson.bind(null, lesson.id, 'down');
+                    const updateLessonAction = async (formData: FormData) => { await updateLesson(lesson.id, formData); };
+                    const deleteLessonAction = async () => { await deleteLesson(lesson.id); };
+                    const moveLessonUp = async () => { await moveLesson(lesson.id, 'up'); };
+                    const moveLessonDown = async () => { await moveLesson(lesson.id, 'down'); };
                     return (
                       <div key={lesson.id} className="border border-slate-200 rounded-xl p-3 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">

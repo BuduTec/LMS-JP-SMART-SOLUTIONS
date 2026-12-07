@@ -25,15 +25,28 @@ export interface DiscountCodeRow {
 }
 
 export interface DiscountValidation {
-  valid: boolean;
+  valid: true;
   code: string;
   discountType: DiscountType;
   value: number;
   originalAmount: number;
   discountAmount: number;
   amount: number;
+  currency: string;
   courseId: string;
   discountCodeId: string;
+}
+
+/** Shape the checkout page uses for an applied discount. */
+export interface AppliedDiscount {
+  code: string;
+  /** Amount saved, in the course currency. */
+  discount: number;
+  currency: string;
+  /** Percentage off, for display (derived for fixed-amount codes). */
+  discountPercentage: number;
+  /** Amount the student pays, in the course currency. */
+  amount: number;
 }
 
 function normaliseCode(raw: string | null | undefined): string {
@@ -74,10 +87,7 @@ async function resolveCoursePrice(courseId: string): Promise<{
 export async function validateDiscountCode(
   code: string,
   courseId: string
-): Promise<
-  | { valid: true; code: string; discountType: DiscountType; value: number; originalAmount: number; discountAmount: number; amount: number; courseId: string; discountCodeId: string }
-  | { valid: false; error: string }
-> {
+): Promise<DiscountValidation | { valid: false; error: string }> {
   const normalised = normaliseCode(code);
   if (!normalised) {
     return { valid: false, error: 'Enter a discount code' };
@@ -144,8 +154,43 @@ export async function validateDiscountCode(
     originalAmount,
     discountAmount,
     amount,
+    currency: resolved.currency,
     courseId,
     discountCodeId: row.id,
+  };
+}
+
+/**
+ * Server action the checkout page calls to apply a discount code.
+ * Wraps validateDiscountCode and returns the shape the checkout UI
+ * expects: { discountCode } on success, { error } on failure. The
+ * currency comes from the course (never from the client), and the
+ * display percentage is derived for fixed-amount codes.
+ */
+export async function validateDiscountCodeAction(
+  code: string,
+  courseId: string
+): Promise<{ discountCode?: AppliedDiscount; error?: string }> {
+  const validation = await validateDiscountCode(code, courseId);
+  if (!validation.valid) {
+    return { error: validation.error };
+  }
+  const discountPercentage =
+    validation.discountType === 'percentage'
+      ? validation.value
+      : validation.originalAmount > 0
+        ? Math.round(
+            (validation.discountAmount / validation.originalAmount) * 100
+          )
+        : 0;
+  return {
+    discountCode: {
+      code: validation.code,
+      discount: validation.discountAmount,
+      currency: validation.currency,
+      discountPercentage,
+      amount: validation.amount,
+    },
   };
 }
 
