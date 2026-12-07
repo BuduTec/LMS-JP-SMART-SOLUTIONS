@@ -31,7 +31,7 @@ export function NewCourseForm({
         <CardTitle className="text-xl font-extrabold text-jpdark">Create New Engineering Course</CardTitle>
       </CardHeader>
       <CardContent>
-        <form action={formAction} className="space-y-4">
+        <form action={formAction} encType="multipart/form-data" className="space-y-4">
           {state?.error && (
             <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-semibold text-rose-700">
               {state.error}
@@ -65,6 +65,14 @@ export function NewCourseForm({
               rows={4}
               placeholder="Detailed curriculum overview, industrial applications, learning outcomes..."
             />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="image">Course Image</Label>
+            <Input id="image" name="image" type="file" accept="image/*" />
+            <p className="text-xs text-jpmuted">
+              Optional. PNG, JPG or WebP, up to 5 MB. Shown on the course card.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
