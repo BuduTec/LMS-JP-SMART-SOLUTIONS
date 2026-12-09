@@ -242,7 +242,7 @@ export default async function StudentCommunityPage({ params, searchParams }: Com
                     {post.updated_at && post.updated_at > post.created_at ? ' · Edited' : ''}
                   </p>
                   {deleted && access.isModerator && (
-                    <form action={async () => { await restorePost(post.id, course.id); }}>
+                    <form action={restorePost.bind(null, post.id, course.id) as unknown as (formData: FormData) => Promise<void>}>
                       <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
                         Restore post
                       </Button>

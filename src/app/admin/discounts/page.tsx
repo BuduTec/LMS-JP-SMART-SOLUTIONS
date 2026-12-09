@@ -68,8 +68,6 @@ export default async function AdminDiscountsPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {codes.map((code) => {
-                const toggleAction = async () => { await toggleDiscountCode(code.id, !code.is_active); };
-                const deleteAction = async () => { await deleteDiscountCode(code.id); };
                 const expired = code.valid_until ? new Date(code.valid_until) < new Date() : false;
                 const maxedOut = code.max_uses !== null && code.used_count >= code.max_uses;
 
@@ -110,7 +108,7 @@ export default async function AdminDiscountsPage() {
                       </span>
                     </td>
                     <td className="p-4 text-right pr-5 space-x-2">
-                      <form action={toggleAction} className="inline-block">
+                      <form action={toggleDiscountCode.bind(null, code.id, !code.is_active) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                         <button
                           type="submit"
                           className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${
@@ -122,7 +120,7 @@ export default async function AdminDiscountsPage() {
                           {code.is_active ? 'Deactivate' : 'Activate'}
                         </button>
                       </form>
-                      <form action={deleteAction} className="inline-block">
+                      <form action={deleteDiscountCode.bind(null, code.id) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                         <button
                           type="submit"
                           className="text-[11px] font-bold px-3 py-1.5 rounded-full bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors inline-flex items-center gap-1"
