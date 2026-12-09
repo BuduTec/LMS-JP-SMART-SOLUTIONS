@@ -39,7 +39,7 @@ export default async function AdminCategoriesPage() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <form action={async (formData) => { await createCategory(formData); }} className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+          <form action={createCategory as unknown as (formData: FormData) => Promise<void>} className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
             <div className="space-y-1">
               <Label htmlFor="name">Category Name</Label>
               <Input

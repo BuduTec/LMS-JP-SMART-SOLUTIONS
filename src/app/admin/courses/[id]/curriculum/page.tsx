@@ -88,9 +88,6 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
   const modules = ((course.modules || []) as Module[]).sort((a, b) => a.sort_order - b.sort_order);
   const totalLessons = modules.reduce((n, m) => n + (m.lessons?.length || 0), 0);
 
-  const duplicateAction = async () => { await duplicateCourse(course.id); };
-  const addModuleAction = async (formData: FormData) => { await createModule(course.id, formData); };
-
   return (
     <div className="max-w-4xl mx-auto space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -98,7 +95,7 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
           <ArrowLeft className="h-3.5 w-3.5" />
           <span>Back to Course Details</span>
         </Link>
-        <form action={duplicateAction}>
+        <form action={duplicateCourse.bind(null, course.id) as unknown as (formData: FormData) => Promise<void>}>
           <button type="submit" className="btn-outline text-xs py-2 px-3 font-semibold inline-flex items-center gap-1.5">
             <Copy className="h-3.5 w-3.5" />
             <span>Duplicate as Template</span>
@@ -120,7 +117,7 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
           <CardTitle className="text-base font-extrabold text-jpdark">Add Module</CardTitle>
         </CardHeader>
         <CardContent>
-          <form action={addModuleAction} className="space-y-3">
+          <form action={createModule.bind(null, course.id) as unknown as (formData: FormData) => Promise<void>} className="space-y-3">
             <div className="space-y-1.5">
               <Label htmlFor="module-title">Module Title</Label>
               <Input id="module-title" name="title" required placeholder="e.g. Power Flow Analysis" />
@@ -147,10 +144,6 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
         )}
         {modules.map((mod, modIdx) => {
           const lessons = (mod.lessons || []).sort((a, b) => a.sort_order - b.sort_order);
-          const updateModuleAction = async (formData: FormData) => { await updateModule(mod.id, formData); };
-          const deleteModuleAction = async () => { await deleteModule(mod.id); };
-          const moveModuleUp = async () => { await moveModule(mod.id, 'up'); };
-          const moveModuleDown = async () => { await moveModule(mod.id, 'down'); };
           return (
             <Card key={mod.id} className="border border-slate-200 bg-white">
               <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -161,17 +154,17 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${mod.is_published ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
                     {mod.is_published ? 'Published' : 'Draft'}
                   </span>
-                  <form action={moveModuleUp} className="inline-block">
+                  <form action={moveModule.bind(null, mod.id, 'up') as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                     <button type="submit" title="Move up" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">
                       <ArrowUp className="h-3.5 w-3.5" />
                     </button>
                   </form>
-                  <form action={moveModuleDown} className="inline-block">
+                  <form action={moveModule.bind(null, mod.id, 'down') as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                     <button type="submit" title="Move down" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">
                       <ArrowDown className="h-3.5 w-3.5" />
                     </button>
                   </form>
-                  <form action={deleteModuleAction} className="inline-block">
+                  <form action={deleteModule.bind(null, mod.id) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                     <button type="submit" title="Delete module and its lessons" className="p-1.5 rounded-md bg-rose-50 border border-rose-100 text-rose-700 hover:bg-rose-100">
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -180,7 +173,7 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
               </div>
               <CardContent className="p-4 space-y-4">
                 {/* Edit module */}
-                <form action={updateModuleAction} className="space-y-3 border-b border-slate-100 pb-4">
+                <form action={updateModule.bind(null, mod.id) as unknown as (formData: FormData) => Promise<void>} className="space-y-3 border-b border-slate-100 pb-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1.5">
                       <Label htmlFor={`mod-title-${mod.id}`}>Title</Label>
@@ -204,9 +197,6 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                 {/* Lessons */}
                 <div className="space-y-3">
                   {lessons.map((lesson: any) => {
-                    const deleteLessonAction = async () => { await deleteLesson(lesson.id); };
-                    const moveLessonUp = async () => { await moveLesson(lesson.id, 'up'); };
-                    const moveLessonDown = async () => { await moveLesson(lesson.id, 'down'); };
                     return (
                       <div key={lesson.id} className="border border-slate-200 rounded-xl p-3 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -226,17 +216,17 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                             )}
                           </span>
                           <span className="flex items-center gap-1.5">
-                            <form action={moveLessonUp} className="inline-block">
+                            <form action={moveLesson.bind(null, lesson.id, 'up') as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                               <button type="submit" title="Move up" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">
                                 <ArrowUp className="h-3.5 w-3.5" />
                               </button>
                             </form>
-                            <form action={moveLessonDown} className="inline-block">
+                            <form action={moveLesson.bind(null, lesson.id, 'down') as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                               <button type="submit" title="Move down" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">
                                 <ArrowDown className="h-3.5 w-3.5" />
                               </button>
                             </form>
-                            <form action={deleteLessonAction} className="inline-block">
+                            <form action={deleteLesson.bind(null, lesson.id) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                               <button type="submit" title="Delete lesson" className="p-1.5 rounded-md bg-rose-50 border border-rose-100 text-rose-700 hover:bg-rose-100">
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>

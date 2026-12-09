@@ -58,7 +58,6 @@ export default async function AdminCoursesPage() {
             <tbody className="divide-y divide-slate-100">
               {courses.map((course) => {
                 const isPublished = course.status === 'published';
-                const togglePublishAction = async () => { await publishCourse(course.id, !isPublished); };
 
                 return (
                   <tr key={course.id} className="hover:bg-slate-50/70 transition-colors">
@@ -92,7 +91,7 @@ export default async function AdminCoursesPage() {
                         <span>Edit & Curriculum</span>
                       </Link>
 
-                      <form action={togglePublishAction} className="inline-block">
+                      <form action={publishCourse.bind(null, course.id, !isPublished) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                         <button
                           type="submit"
                           className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${

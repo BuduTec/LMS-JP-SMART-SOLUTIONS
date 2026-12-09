@@ -45,7 +45,6 @@ export default async function AdminStudentsPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {(students || []).map((student: any) => {
-                const toggleActive = async () => { await deactivateStudent(student.id, !student.is_active); };
                 const enrolmentCount =
                   student.enrolments?.[0]?.count ?? student.enrolment_count ?? 0;
 
@@ -74,7 +73,7 @@ export default async function AdminStudentsPage() {
                       </span>
                     </td>
                     <td className="p-4 text-right pr-5">
-                      <form action={toggleActive} className="inline-block">
+                      <form action={deactivateStudent.bind(null, student.id, !student.is_active) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
                         <button
                           type="submit"
                           className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${
