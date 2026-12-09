@@ -1,12 +1,7 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { formatDate } from '@/lib/utils';
-import { createManualEnrolment } from '@/actions/admin';
-import { Plus } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { ManualEnrolmentForm } from '@/components/admin/ManualEnrolmentForm';
 
 export default async function AdminEnrolmentsPage() {
   const supabase = await createClient();
@@ -27,21 +22,12 @@ export default async function AdminEnrolmentsPage() {
 
   const { data: dbCourses } = await supabase
     .from('courses')
-    .select('id, title');
+    .select('id, title, status')
+    .order('title');
 
   const enrolments: any[] = dbEnrolments || [];
   const students: any[] = dbStudents || [];
   const courses: any[] = dbCourses || [];
-
-  async function handleManualSubmit(formData: FormData) {
-    'use server';
-    const studentId = formData.get('studentId') as string;
-    const courseId = formData.get('courseId') as string;
-    const notes = formData.get('notes') as string;
-    if (studentId && courseId) {
-      await createManualEnrolment(studentId, courseId, notes);
-    }
-  }
 
   return (
     <div className="space-y-8">
@@ -52,66 +38,11 @@ export default async function AdminEnrolmentsPage() {
         </p>
       </div>
 
-      {/* Manual Enrolment Box */}
-      <Card className="border border-slate-200 bg-white">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-bold text-jpdark flex items-center gap-2">
-            <Plus className="h-4 w-4 text-jpblue" />
-            <span>Grant Manual Enrolment</span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form action={handleManualSubmit} className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
-            <div className="space-y-1 sm:col-span-1">
-              <Label htmlFor="studentId">Select Student</Label>
-              <select
-                id="studentId"
-                name="studentId"
-                required
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs bg-white"
-              >
-                <option value="">Select Student</option>
-                {(students || []).map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.full_name || s.email}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1 sm:col-span-1">
-              <Label htmlFor="courseId">Select Course</Label>
-              <select
-                id="courseId"
-                name="courseId"
-                required
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs bg-white"
-              >
-                <option value="">Select Course</option>
-                {(courses || []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1 sm:col-span-1">
-              <Label htmlFor="notes">Admin Notes</Label>
-              <Input
-                id="notes"
-                name="notes"
-                placeholder="e.g. Bank transfer verified"
-                className="h-10 text-xs"
-              />
-            </div>
-
-            <Button type="submit" className="btn-primary text-xs py-2 px-5 font-bold h-10">
-              Grant Enrolment
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
+      {/* Manual Enrolment Box — the form shows its own success/error
+          message inline (useActionState); the old inline form action
+          returned nothing, so a grant that worked looked identical to
+          one that failed. */}
+      <ManualEnrolmentForm students={students} courses={courses} />
 
       {/* Enrolments Table */}
       {enrolments.length === 0 ? (

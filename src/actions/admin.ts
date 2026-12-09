@@ -319,7 +319,21 @@ export async function createCategory(formData: FormData) {
   revalidatePath('/admin/courses');
 }
 
-export async function createManualEnrolment(studentId: string, courseId: string, notes?: string) {
+/**
+ * Enrol a student in a course manually (admin / super_admin only).
+ *
+ * Returns { success } / { error } so the calling form can tell the admin
+ * what happened: previously this returned nothing on success, so an
+ * enrolment that had worked looked exactly like one that had failed
+ * (9 Dec 2026 — three manual enrolments succeeded with no feedback at
+ * all). A re-grant used to succeed silently too (upsert on conflict);
+ * it now returns a readable "already enrolled" error instead.
+ */
+export async function createManualEnrolment(
+  studentId: string,
+  courseId: string,
+  notes?: string
+): Promise<FormActionState> {
   await requireRole(['admin', 'super_admin']);
 
   const supabase = await createClient();
@@ -327,25 +341,77 @@ export async function createManualEnrolment(studentId: string, courseId: string,
     data: { user },
   } = await supabase.auth.getUser();
 
-  const { error } = await supabase.from('enrolments').upsert(
-    {
-      student_id: studentId,
-      course_id: courseId,
-      enrolled_by: user?.id,
-      notes: notes || 'Manual administrative enrolment',
-      is_active: true,
-      enrolled_at: new Date().toISOString(),
-    },
-    { onConflict: 'student_id,course_id' }
-  );
+  // Names for the confirmation message — and a readable failure if the
+  // ids no longer point at a real student or course.
+  const [{ data: student }, { data: course }] = await Promise.all([
+    supabase.from('profiles').select('id, full_name, email').eq('id', studentId).maybeSingle(),
+    supabase.from('courses').select('id, title, status').eq('id', courseId).maybeSingle(),
+  ]);
+  const studentName = student?.full_name || student?.email;
+  if (!student || !studentName) {
+    return { error: 'That student no longer exists. Pick a student from the list and try again.' };
+  }
+  if (!course) {
+    return { error: 'That course no longer exists. Pick a course from the list and try again.' };
+  }
+
+  const { data: existing } = await supabase
+    .from('enrolments')
+    .select('id')
+    .eq('student_id', studentId)
+    .eq('course_id', courseId)
+    .maybeSingle();
+  if (existing) {
+    return { error: `${studentName} is already enrolled in "${course.title}".` };
+  }
+
+  const { error } = await supabase.from('enrolments').insert({
+    student_id: studentId,
+    course_id: courseId,
+    enrolled_by: user?.id,
+    notes: notes || 'Manual administrative enrolment',
+    is_active: true,
+    enrolled_at: new Date().toISOString(),
+  });
 
   if (error) {
+    // Race with a simultaneous grant of the same seat: the unique
+    // (student_id, course_id) constraint rejects the second insert.
+    if (error.code === '23505') {
+      return { error: `${studentName} is already enrolled in "${course.title}".` };
+    }
     return { error: error.message || 'Could not create the enrolment' };
   }
 
   revalidatePath('/admin/enrolments');
   revalidatePath('/admin/students');
   revalidatePath('/admin/dashboard');
+
+  const unpublishedWarning =
+    course.status === 'published'
+      ? ''
+      : ` Note: "${course.title}" is ${course.status === 'coming_soon' ? 'coming soon' : course.status}, not published yet, so the student cannot see it until it is published.`;
+  return { success: `Enrolled ${studentName} in "${course.title}".${unpublishedWarning}` };
+}
+
+/**
+ * Grant a manual enrolment from the admin enrolments page form.
+ *
+ * Wired with useActionState on the form, so the signature is
+ * (prevState, formData) and the form can show the confirmation (or the
+ * error) inline instead of silently re-rendering the page.
+ */
+export async function grantManualEnrolment(
+  prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const studentId = (formData.get('studentId') as string)?.trim();
+  const courseId = (formData.get('courseId') as string)?.trim();
+  const notes = (formData.get('notes') as string)?.trim();
+  if (!studentId || !courseId) {
+    return { error: 'Select a student and a course first.' };
+  }
+  return createManualEnrolment(studentId, courseId, notes || undefined);
 }
 
 export async function deactivateStudent(studentId: string, isActive: boolean) {
