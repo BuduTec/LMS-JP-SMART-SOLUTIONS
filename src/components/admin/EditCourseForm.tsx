@@ -138,7 +138,7 @@ export function EditCourseForm({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="durationText">Duration</Label>
               <Input
@@ -147,6 +147,20 @@ export function EditCourseForm({
                 defaultValue={course.duration_text || ''}
                 placeholder="e.g. 12 days"
               />
+              <p className="text-xs text-jpmuted">Optional.</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="pace">Course Format</Label>
+              <select
+                id="pace"
+                name="pace"
+                defaultValue={course.pace || 'live'}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold"
+              >
+                <option value="live">Live classes (scheduled)</option>
+                <option value="self_paced">Self-paced (learn at your own pace)</option>
+              </select>
             </div>
 
             <div className="space-y-1.5">

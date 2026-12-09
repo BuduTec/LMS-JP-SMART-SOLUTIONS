@@ -1,5 +1,6 @@
 export type UserRole = 'student' | 'instructor' | 'admin' | 'super_admin';
 export type CourseStatus = 'draft' | 'coming_soon' | 'published' | 'archived';
+export type CoursePace = 'live' | 'self_paced';
 export type LessonType = 'video' | 'text' | 'pdf' | 'resource' | 'live_class' | 'quiz';
 export type PaymentStatus = 'pending' | 'successful' | 'failed' | 'refunded';
 export type SubmissionStatus = 'submitted' | 'reviewed' | 'approved' | 'revision_requested';
@@ -50,6 +51,12 @@ export interface Course {
   duration_text: string | null;
   difficulty_level: DifficultyLevel | null;
   mode: string;
+  /** How the course is delivered (DB column courses.pace, migration
+      20261209000002): scheduled live classes, or recorded lessons the
+      student works through at their own pace. 'live' is the default, so
+      every course created before this field existed is a live course.
+      Duration stays a separate, optional free-text field. */
+  pace: CoursePace;
   learning_objectives: string[] | null;
   requirements: string[] | null;
   target_audience: string | null;

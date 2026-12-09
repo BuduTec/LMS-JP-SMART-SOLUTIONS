@@ -99,6 +99,19 @@ async function uploadCourseImage(file: File): Promise<{ url: string } | { error:
 }
 
 /**
+ * Course pace ("Course format" on the admin course forms, migration
+ * 20261209000002). Only 'live' and 'self_paced' are allowed; a missing
+ * value means 'live' — every course created before this field existed
+ * is a live course. Anything else is a tampered submission and is
+ * rejected, not silently coerced.
+ */
+function parseCoursePace(value: unknown): { pace: 'live' | 'self_paced' } | { error: string } {
+  if (value === null || value === undefined || value === '') return { pace: 'live' };
+  if (value === 'live' || value === 'self_paced') return { pace: value };
+  return { error: 'Invalid course format' };
+}
+
+/**
  * Create a course (admin / super_admin only).
  *
  * Wired with useActionState on the admin new-course form, so the signature
@@ -121,6 +134,8 @@ export async function createCourse(
   const instructorName = (formData.get('instructorName') as string)?.trim() || null;
   const mode = (formData.get('mode') as string) || 'Online';
   const difficultyLevel = (formData.get('difficultyLevel') as any) || 'intermediate';
+  const parsedPace = parseCoursePace(formData.get('pace'));
+  if ('error' in parsedPace) return { error: parsedPace.error };
   // Student discussion ("talk") for the course community. Default OFF:
   // an unchecked checkbox sends nothing, so talk stays off unless the
   // admin explicitly turns it on. Every new course gets its community
@@ -158,6 +173,7 @@ export async function createCourse(
       duration_text: durationText,
       instructor_name: instructorName,
       mode,
+      pace: parsedPace.pace,
       difficulty_level: difficultyLevel,
       talk_enabled: talkEnabled,
       image_url: imageUrl,
@@ -207,6 +223,8 @@ export async function updateCourse(
   const difficultyLevel = formData.get('difficultyLevel') as any;
   const status = formData.get('status') as any;
   const talkEnabled = formData.get('talkEnabled') === 'on';
+  const parsedPace = parseCoursePace(formData.get('pace'));
+  if ('error' in parsedPace) return { error: parsedPace.error };
 
   if (!title) return { error: 'Course title is required' };
   if (currency !== 'NGN' && currency !== 'USD') {
@@ -240,6 +258,7 @@ export async function updateCourse(
       duration_text: durationText,
       instructor_name: instructorName,
       mode: mode || 'Online',
+      pace: parsedPace.pace,
       difficulty_level: difficultyLevel,
       status: status || 'draft',
       talk_enabled: talkEnabled,
