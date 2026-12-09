@@ -40,13 +40,25 @@ export const BRAND = {
   // JP Smart Solutions logo + favicon, hosted in the public "site-assets"
   // Supabase Storage bucket (migration 20261207000002). The logo is the
   // real JP mark taken from JP's Green Friday flyer (Dec 2026) — blue
-  // square with white "JP" + blue "Smart Solutions Ltd" text on white.
+  // square with white "JP" + "Smart Solutions Ltd" text.
   // The files are fixed brand assets uploaded once by an operator; they
   // are NOT user-uploaded content, so they do not go through the
-  // course-images bucket. Use BRAND.logo2x (2x) for crisp rendering on
-  // retina displays; BRAND.logo is the 1x file.
+  // course-images bucket. Use the 2x files for crisp rendering on
+  // retina displays.
+  //
+  // Variants (Dec 2026): the original jp-logo.png is opaque RGB with a
+  // white background baked in, so it reads as a stuck-on box on any
+  // surface that is not white. Two transparent variants were built from
+  // it (same art, no redesign):
+  //  - logoTransparent: blue wordmark on transparent — for light surfaces.
+  //  - logoDark: white wordmark on transparent — for dark surfaces
+  //    (footer, admin sidebar). No white pill wrapper needed anymore.
   logo: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-logo.png',
   logo2x: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-logo@2x.png',
+  logoTransparent: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-logo-transparent.png',
+  logoTransparent2x: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-logo-transparent@2x.png',
+  logoDark: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-logo-dark.png',
+  logoDark2x: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-logo-dark@2x.png',
   favicon: 'https://wloxgtyqwktyksgqiitu.supabase.co/storage/v1/object/public/site-assets/jp-favicon.png',
 } as const;
 
