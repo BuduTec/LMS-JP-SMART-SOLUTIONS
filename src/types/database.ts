@@ -1,3 +1,9 @@
+// Generated from the live Supabase database (supabase gen types).
+// Hand edit 9 Dec 2026: courses.pace added to Row/Insert/Update to match
+// migration 20261209000002 (the Supabase CLI is not available on this
+// machine, so the file could not be regenerated here). The live database
+// is the source of truth; the next regeneration will produce the same
+// field, so this edit is safe to overwrite.
 export type Json =
   | string
   | number
@@ -124,6 +130,7 @@ export type Database = {
           meta_description: string | null
           meta_title: string | null
           mode: string
+          pace: string
           price: number | null
           requirements: string[] | null
           short_description: string | null
@@ -156,6 +163,7 @@ export type Database = {
           meta_description?: string | null
           meta_title?: string | null
           mode?: string
+          pace?: string
           price?: number | null
           requirements?: string[] | null
           short_description?: string | null
@@ -188,6 +196,7 @@ export type Database = {
           meta_description?: string | null
           meta_title?: string | null
           mode?: string
+          pace?: string
           price?: number | null
           requirements?: string[] | null
           short_description?: string | null

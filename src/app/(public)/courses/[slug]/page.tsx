@@ -103,9 +103,15 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
   const defaultImage =
     'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=1200&q=80';
 
-  const duration = course.total_duration_minutes
-    ? formatDuration(course.total_duration_minutes)
-    : course.duration_text || 'Self-paced';
+  // Self-paced is chosen by the admin (courses.pace), not inferred from
+  // an empty Duration box: a self-paced course shows "Self-paced" even
+  // if the admin also typed a duration note. Live courses keep their days.
+  const duration =
+    course.pace === 'self_paced'
+      ? 'Self-paced'
+      : course.total_duration_minutes
+        ? formatDuration(course.total_duration_minutes)
+        : course.duration_text || 'Self-paced';
 
   const jsonLd = {
     '@context': 'https://schema.org',
