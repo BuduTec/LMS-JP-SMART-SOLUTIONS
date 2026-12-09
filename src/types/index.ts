@@ -87,7 +87,10 @@ export interface Lesson {
   description: string | null;
   type: LessonType;
   content: string | null;
+  duration_minutes: number | null;
   video_cf_uid: string | null;
+  /** 11-character ID of the lesson's Unlisted YouTube video (YouTube hosting decision, 9 Dec 2026). Null when no video is attached. */
+  video_youtube_id: string | null;
   video_provider: string;
   video_status: string;
   video_duration_seconds: number | null;

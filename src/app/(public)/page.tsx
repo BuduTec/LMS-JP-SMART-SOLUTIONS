@@ -247,9 +247,9 @@ export default async function HomePage() {
             <div className="h-14 w-14 rounded-2xl bg-jpblue-50 text-jpblue font-extrabold text-xl flex items-center justify-center mx-auto shadow-sm">
               02
             </div>
-            <h3 className="text-lg font-bold text-jpdark">Enrol & Secure Checkout</h3>
+            <h3 className="text-lg font-bold text-jpdark">Enrol & Get Access</h3>
             <p className="text-sm text-jpmuted leading-relaxed">
-              Enrol smoothly using local Nigerian debit cards, bank transfer, or USSD via Paystack. Instant access is granted upon verification.
+              Choose a course and enrol to get access to its lessons, notes and quizzes once your enrolment is confirmed.
             </p>
           </div>
 
@@ -259,7 +259,7 @@ export default async function HomePage() {
             </div>
             <h3 className="text-lg font-bold text-jpdark">Learn & Apply</h3>
             <p className="text-sm text-jpmuted leading-relaxed">
-              Stream ultra-fast Cloudflare-powered video masterclasses, download calculation sheets and ETAP project files, and test your skills with quizzes.
+              Watch YouTube-hosted video lessons, download calculation sheets and ETAP project files, and test your skills with quizzes.
             </p>
           </div>
         </div>

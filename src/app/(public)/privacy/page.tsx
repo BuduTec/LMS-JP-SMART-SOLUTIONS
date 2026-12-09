@@ -34,7 +34,7 @@ export default function PrivacyPage() {
               <li><strong>Account Data:</strong> Full name, email address, phone number, and password hashes.</li>
               <li><strong>Billing & Payment Data:</strong> Transaction references, currency, and amount. Note: We do NOT store complete credit/debit card numbers; payment data is securely tokenized and handled directly by Paystack.</li>
               <li><strong>Learning Activity:</strong> Lesson completions, quiz answers, test scores, and video playback timestamps.</li>
-              <li><strong>Device & Access Logs:</strong> IP address, browser type, and video streaming access tokens for anti-piracy validation.</li>
+              <li><strong>Device & Access Logs:</strong> IP address, browser type, and video access records for anti-piracy validation.</li>
             </ul>
           </section>
 

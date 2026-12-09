@@ -26,26 +26,16 @@ import {
   updateModule,
   deleteModule,
   moveModule,
-  createLesson,
-  updateLesson,
   deleteLesson,
   moveLesson,
   duplicateCourse,
 } from '@/actions/curriculum';
+import { LessonForm } from '@/components/admin/LessonForm';
 import { Course, Module } from '@/types';
 
 interface CurriculumPageProps {
   params: Promise<{ id: string }>;
 }
-
-const LESSON_TYPE_OPTIONS = [
-  { value: 'video', label: 'Video' },
-  { value: 'text', label: 'Reading / Text' },
-  { value: 'pdf', label: 'PDF' },
-  { value: 'resource', label: 'Resource' },
-  { value: 'live_class', label: 'Live Class' },
-  { value: 'quiz', label: 'Quiz' },
-];
 
 function lessonIcon(type: string) {
   switch (type) {
@@ -85,7 +75,7 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
           is_published,
           video_provider,
           video_status,
-          video_cf_uid,
+          video_youtube_id,
           sort_order
         )
       )
@@ -161,7 +151,6 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
           const deleteModuleAction = async () => { await deleteModule(mod.id); };
           const moveModuleUp = async () => { await moveModule(mod.id, 'up'); };
           const moveModuleDown = async () => { await moveModule(mod.id, 'down'); };
-          const addLessonAction = async (formData: FormData) => { await createLesson(mod.id, formData); };
           return (
             <Card key={mod.id} className="border border-slate-200 bg-white">
               <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -215,7 +204,6 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                 {/* Lessons */}
                 <div className="space-y-3">
                   {lessons.map((lesson: any) => {
-                    const updateLessonAction = async (formData: FormData) => { await updateLesson(lesson.id, formData); };
                     const deleteLessonAction = async () => { await deleteLesson(lesson.id); };
                     const moveLessonUp = async () => { await moveLesson(lesson.id, 'up'); };
                     const moveLessonDown = async () => { await moveLesson(lesson.id, 'down'); };
@@ -233,7 +221,7 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                             )}
                             {lesson.type === 'video' && (
                               <span className="text-jpmuted font-mono text-[10px] font-normal">
-                                {lesson.video_cf_uid ? `Video: ${lesson.video_cf_uid.substring(0, 8)}... (${lesson.video_status})` : 'No video attached'}
+                                {lesson.video_youtube_id ? `YouTube: ${lesson.video_youtube_id} (${lesson.video_status})` : 'No video attached'}
                               </span>
                             )}
                           </span>
@@ -255,83 +243,17 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                             </form>
                           </span>
                         </div>
-                        <form action={updateLessonAction} className="space-y-3">
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div className="space-y-1.5">
-                              <Label htmlFor={`les-title-${lesson.id}`}>Title</Label>
-                              <Input id={`les-title-${lesson.id}`} name="title" defaultValue={lesson.title} required />
-                            </div>
-                            <div className="space-y-1.5">
-                              <Label htmlFor={`les-type-${lesson.id}`}>Type</Label>
-                              <select id={`les-type-${lesson.id}`} name="type" defaultValue={lesson.type} className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white">
-                                {LESSON_TYPE_OPTIONS.map((o) => (
-                                  <option key={o.value} value={o.value}>{o.label}</option>
-                                ))}
-                              </select>
-                            </div>
-                            <div className="space-y-1.5">
-                              <Label htmlFor={`les-duration-${lesson.id}`}>Duration (minutes)</Label>
-                              <Input id={`les-duration-${lesson.id}`} name="durationMinutes" type="number" defaultValue={lesson.duration_minutes || ''} />
-                            </div>
-                          </div>
-                          <div className="space-y-1.5">
-                            <Label htmlFor={`les-desc-${lesson.id}`}>Description</Label>
-                            <Textarea id={`les-desc-${lesson.id}`} name="description" rows={2} defaultValue={lesson.description || ''} />
-                          </div>
-                          <div className="flex flex-wrap items-center gap-4">
-                            <label className="flex items-center gap-2 text-xs font-medium text-jpdark">
-                              <input type="checkbox" name="isPreview" defaultChecked={lesson.is_preview} className="h-4 w-4" />
-                              Free preview
-                            </label>
-                            <label className="flex items-center gap-2 text-xs font-medium text-jpdark">
-                              <input type="checkbox" name="isPublished" defaultChecked={lesson.is_published} className="h-4 w-4" />
-                              Published
-                            </label>
-                            <Button type="submit" className="btn-outline text-[11px] py-1.5 px-4 font-bold inline-flex items-center gap-1">
-                              <Save className="h-3.5 w-3.5" />
-                              <span>Save Lesson</span>
-                            </Button>
-                          </div>
-                        </form>
+                        <LessonForm lesson={lesson} moduleId={mod.id} />
                       </div>
                     );
                   })}
                 </div>
 
                 {/* Add lesson */}
-                <form action={addLessonAction} className="space-y-3 border-t border-slate-100 pt-4">
+                <div className="space-y-3 border-t border-slate-100 pt-4">
                   <p className="text-xs font-bold text-jpdark">Add Lesson</p>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="space-y-1.5">
-                      <Label htmlFor={`new-les-title-${mod.id}`}>Title</Label>
-                      <Input id={`new-les-title-${mod.id}`} name="title" required placeholder="e.g. Introduction to Load Flow" />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor={`new-les-type-${mod.id}`}>Type</Label>
-                      <select id={`new-les-type-${mod.id}`} name="type" defaultValue="video" className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white">
-                        {LESSON_TYPE_OPTIONS.map((o) => (
-                          <option key={o.value} value={o.value}>{o.label}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor={`new-les-duration-${mod.id}`}>Duration (minutes)</Label>
-                      <Input id={`new-les-duration-${mod.id}`} name="durationMinutes" type="number" placeholder="e.g. 45" />
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor={`new-les-desc-${mod.id}`}>Description</Label>
-                    <Textarea id={`new-les-desc-${mod.id}`} name="description" rows={2} placeholder="What this lesson teaches" />
-                  </div>
-                  <label className="flex items-center gap-2 text-xs font-medium text-jpdark">
-                    <input type="checkbox" name="isPreview" className="h-4 w-4" />
-                    Free preview (visible without enrolment once published)
-                  </label>
-                  <Button type="submit" className="btn-primary text-xs py-2 px-5 font-bold flex items-center gap-1.5">
-                    <Plus className="h-4 w-4" />
-                    <span>Add Lesson</span>
-                  </Button>
-                </form>
+                  <LessonForm moduleId={mod.id} />
+                </div>
               </CardContent>
             </Card>
           );
