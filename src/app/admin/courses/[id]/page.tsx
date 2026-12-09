@@ -28,7 +28,7 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
           id,
           title,
           type,
-          video_cf_uid,
+          video_youtube_id,
           sort_order
         )
       )

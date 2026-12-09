@@ -9,7 +9,7 @@ export const metadata = {
 const FAQS = [
   {
     q: 'How are the courses delivered?',
-    a: 'Courses are 100% online with high-definition, streamable video masterclasses powered by Cloudflare Stream. Once enrolled, you can access your dashboard anytime, replay lessons, and download all calculation sheets and ETAP single-line diagram models.',
+    a: 'Courses are 100% online with video lessons hosted on YouTube. Once enrolled, you can access your dashboard anytime, replay lessons, and download all calculation sheets and ETAP single-line diagram models.',
   },
   {
     q: 'Do I need an ETAP software license to take the courses?',
@@ -17,7 +17,7 @@ const FAQS = [
   },
   {
     q: 'What payment methods do you accept?',
-    a: 'We accept all Nigerian bank cards (Mastercard, Visa, Verve), direct bank transfers, USSD, and Apple Pay through our secure Paystack payment gateway. All transactions are billed in Nigerian Naira (NGN).',
+    a: 'Payment options are confirmed with you when you enrol. If you have a question about payment, please reach out through our Contact page or WhatsApp.',
   },
   {
     q: 'How long do I have access to my enrolled courses?',

@@ -136,10 +136,9 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
       <div className="card-jp overflow-hidden border border-[#D5E1ED] bg-white">
         {lesson.type === 'video' && (
           <div className="relative aspect-video w-full bg-slate-950 overflow-hidden">
-            {/* Cloudflare Video Player with Watermark */}
+            {/* YouTube lesson video (Unlisted) with watermark. The player fetches the video ID from /api/video/token. */}
             <VideoPlayer
               lessonId={lesson.id}
-              videoUid={lesson.video_cf_uid}
               initialPosition={initialPosition}
               watermarkText={maskedEmail}
             />

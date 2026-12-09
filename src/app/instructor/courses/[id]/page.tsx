@@ -28,7 +28,7 @@ export default async function InstructorEditCoursePage({ params }: InstructorEdi
           id,
           title,
           type,
-          video_cf_uid,
+          video_youtube_id,
           sort_order
         )
       )
@@ -81,7 +81,7 @@ export default async function InstructorEditCoursePage({ params }: InstructorEdi
                     <span className="font-medium text-jpdark">{l.title}</span>
                   </div>
                   <span className="text-[10px] text-jpmuted font-mono">
-                    {l.video_cf_uid ? `CF: ${l.video_cf_uid.substring(0, 8)}...` : 'Resource'}
+                    {l.video_youtube_id ? `YouTube: ${l.video_youtube_id}` : 'Resource'}
                   </span>
                 </div>
               ))}

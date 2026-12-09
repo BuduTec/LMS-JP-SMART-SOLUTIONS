@@ -519,6 +519,7 @@ export type Database = {
           video_duration_seconds: number | null
           video_provider: string
           video_status: string
+          video_youtube_id: string | null
           youtube_url: string | null
         }
         Insert: {
@@ -542,6 +543,7 @@ export type Database = {
           video_duration_seconds?: number | null
           video_provider?: string
           video_status?: string
+          video_youtube_id?: string | null
           youtube_url?: string | null
         }
         Update: {
@@ -565,6 +567,7 @@ export type Database = {
           video_duration_seconds?: number | null
           video_provider?: string
           video_status?: string
+          video_youtube_id?: string | null
           youtube_url?: string | null
         }
         Relationships: [

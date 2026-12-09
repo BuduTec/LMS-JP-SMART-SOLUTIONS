@@ -1,75 +1,25 @@
-import { type NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { NextResponse } from 'next/server';
 
-export async function POST(request: NextRequest) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  // Verify instructor or admin role
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single();
-
-  if (
-    !profile ||
-    (profile.role !== 'admin' && profile.role !== 'super_admin' && profile.role !== 'instructor')
-  ) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
-
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const apiToken = process.env.CLOUDFLARE_STREAM_API_TOKEN;
-
-  if (!accountId || !apiToken) {
-    // Return mock upload URL if CF credentials are not configured yet
-    return NextResponse.json({
-      uploadUrl: '',
-      uid: 'sample_video_uid_' + Date.now(),
-      mock: true,
-      message: 'Cloudflare Stream credentials not configured in environment',
-    });
-  }
-
-  try {
-    const cfResponse = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${accountId}/stream/direct_upload`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          maxDurationSeconds: 7200,
-          requireSignedURLs: true,
-        }),
-      }
-    );
-
-    const data = await cfResponse.json();
-    if (!cfResponse.ok || !data.success) {
-      return NextResponse.json(
-        { error: 'Failed to create Cloudflare upload URL', details: data },
-        { status: 502 }
-      );
-    }
-
-    return NextResponse.json({
-      uploadUrl: data.result.uploadURL,
-      uid: data.result.uid,
-    });
-  } catch (err: any) {
-    return NextResponse.json(
-      { error: err.message || 'Internal server error creating upload' },
-      { status: 500 }
-    );
-  }
+/**
+ * Retired endpoint (YouTube hosting decision, 9 Dec 2026).
+ *
+ * Lesson videos are now uploaded to YouTube (Unlisted) by the course owner
+ * in YouTube Studio and attached to lessons from the admin curriculum page
+ * (YouTube video ID field). The old Cloudflare Stream direct-upload flow
+ * is gone — including its mock-upload fallback, which returned a fake
+ * 'sample_video_uid_' + timestamp when credentials were missing. No mock
+ * video UID may survive in production code.
+ *
+ * This stub exists only so a stale client gets a clear answer instead of a
+ * 404: no code in src/ calls this route. The file itself can be deleted
+ * through the GitHub web UI once this change is merged.
+ */
+export async function POST() {
+  return NextResponse.json(
+    {
+      error:
+        'Video upload through this endpoint is retired. Attach lesson videos from the admin curriculum page using the YouTube video ID.',
+    },
+    { status: 410 }
+  );
 }

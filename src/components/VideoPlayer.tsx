@@ -4,57 +4,70 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 
+// Lesson videos are hosted on YouTube (Unlisted) — decision 9 Dec 2026.
+// The player fetches the video ID and embed URL from /api/video/token,
+// which only releases them to authorised users (active enrolment, free
+// preview, or admin/instructor). The ID is never baked into the page
+// markup. See the token route's comment for the honest limit: this gates
+// delivery of the ID, not use of it — a student who has the ID can share
+// or download the video.
 interface VideoPlayerProps {
   lessonId: string;
-  videoUid: string | null;
   initialPosition?: number;
   watermarkText?: string;
   courseId?: string;
 }
 
+interface TokenResponse {
+  videoId: string;
+  embedUrl: string;
+}
+
 export function VideoPlayer({
   lessonId,
-  videoUid,
   initialPosition = 0,
   watermarkText = 'JP SMART SOLUTIONS',
   courseId,
 }: VideoPlayerProps) {
-  const [tokenData, setTokenData] = useState<{
-    streamUrl?: string;
-    videoUid?: string;
-  } | null>(null);
+  const [embedUrl, setEmbedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const progressTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Fetch token on mount
+  // Fetch video on mount
   useEffect(() => {
     let isMounted = true;
 
-    async function fetchToken() {
+    async function fetchVideo() {
       setLoading(true);
       setError(null);
       try {
         const res = await fetch(`/api/video/token?lessonId=${lessonId}`);
-        const data = await res.json();
+        const data: Partial<TokenResponse> & { error?: string } = await res.json();
 
         if (!res.ok) {
           throw new Error(data.error || 'Failed to authorize video playback');
         }
 
+        if (!data.embedUrl || typeof data.embedUrl !== 'string') {
+          throw new Error('Video is not available for this lesson');
+        }
+
         if (isMounted) {
-          setTokenData(data);
+          setEmbedUrl(data.embedUrl);
           setLoading(false);
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (isMounted) {
-          setError(err.message || 'Error loading video player');
+          setError(
+            err instanceof Error ? err.message : 'Error loading video player'
+          );
           setLoading(false);
         }
       }
     }
 
-    fetchToken();
+    fetchVideo();
 
     return () => {
       isMounted = false;
@@ -72,40 +85,37 @@ export function VideoPlayer({
     );
   }
 
-  const activeVideoId = tokenData?.videoUid || videoUid;
-
-  if (error || !activeVideoId) {
+  if (error || !embedUrl) {
     return (
       <div className="w-full aspect-video bg-slate-950 flex flex-col items-center justify-center text-white p-6 text-center space-y-3">
         <AlertCircle className="h-10 w-10 text-amber-400" />
-        <h3 className="text-base font-bold text-white">Video Stream Notice</h3>
+        <h3 className="text-base font-bold text-white">Video Unavailable</h3>
         <p className="text-xs text-slate-400 max-w-md leading-relaxed">
-          {error || 'This lesson video is currently undergoing Cloudflare encoding or credentials are not yet configured.'}
+          {error ||
+            'No video has been attached to this lesson yet. The lesson video will appear here once it is uploaded.'}
         </p>
         <button
           onClick={() => window.location.reload()}
           className="btn-pill bg-white/10 hover:bg-white/20 text-white text-xs py-2 px-4 inline-flex items-center gap-1.5"
         >
           <RefreshCw className="h-3.5 w-3.5" />
-          <span>Reload Stream</span>
+          <span>Reload Video</span>
         </button>
       </div>
     );
   }
 
-  // Cloudflare Stream universal responsive embed URL
-  const embedUrl = `https://iframe.videodelivery.net/${activeVideoId}?startTime=${Math.floor(
-    initialPosition
-  )}&autoplay=false&preload=true&poster=true`;
+  const start = Math.floor(initialPosition);
+  const src = start > 0 ? `${embedUrl}&start=${start}` : embedUrl;
 
   return (
     <div className="relative aspect-video w-full bg-black group overflow-hidden select-none">
-      {/* Cloudflare Stream Universal Responsive Player */}
+      {/* YouTube IFrame Player (privacy-enhanced mode) */}
       <iframe
-        src={embedUrl}
-        title="Lesson Video Stream"
+        src={src}
+        title="Lesson Video"
         className="w-full h-full border-0 absolute inset-0"
-        allow="accelerometer; gyroscope; autoplay; encrypted-media; picture-in-picture;"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
         allowFullScreen
       />
 
