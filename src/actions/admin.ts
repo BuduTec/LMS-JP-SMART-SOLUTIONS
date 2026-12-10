@@ -467,12 +467,31 @@ export async function createManualEnrolment(
 
   const { data: existing } = await supabase
     .from('enrolments')
-    .select('id')
+    .select('id, is_active')
     .eq('student_id', studentId)
     .eq('course_id', courseId)
     .maybeSingle();
-  if (existing) {
+  if (existing && existing.is_active) {
     return { error: `${studentName} is already enrolled in "${course.title}".` };
+  }
+  if (existing && !existing.is_active) {
+    // A revoked enrolment is reactivated instead of erroring (security
+    // fix, 11 Dec 2026): revocation is reversible by an admin, so a
+    // refunded student who re-pays can be restored without a new row.
+    const { error: reactivateError } = await supabase
+      .from('enrolments')
+      .update({
+        is_active: true,
+        notes: notes || 'Manual administrative enrolment (reactivated)',
+      })
+      .eq('id', existing.id);
+    if (reactivateError) {
+      return { error: reactivateError.message || 'Could not reactivate the enrolment' };
+    }
+    revalidatePath('/admin/enrolments');
+    revalidatePath('/admin/students');
+    revalidatePath('/admin/dashboard');
+    return { success: `Reactivated ${studentName}'s enrolment in "${course.title}".` };
   }
 
   const { error } = await supabase.from('enrolments').insert({
@@ -539,6 +558,84 @@ export async function deactivateStudent(studentId: string, isActive: boolean) {
 
   revalidatePath('/admin/students');
   revalidatePath('/admin/dashboard');
+}
+
+/**
+ * Revoke an enrolment (security fix, 11 Dec 2026 — risk 8).
+ *
+ * The public refunds page offers a full refund within 7 days, but until
+ * now there was no way to take the access back: a refunded student kept
+ * the course, the videos and the certificate eligibility. Revoking sets
+ * the enrolment inactive (is_enrolled() and every access gate then deny
+ * it immediately) and revokes that student's certificates for the course.
+ * The money refund itself is still processed in the Paystack dashboard.
+ */
+export async function revokeEnrolment(
+  prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const caller = await requireRole(['admin', 'super_admin']);
+  const enrolmentId = (formData.get('enrolmentId') as string)?.trim();
+  const reason = (formData.get('reason') as string)?.trim() || 'Revoked by admin';
+  if (!enrolmentId) {
+    return { error: 'No enrolment selected.' };
+  }
+
+  const supabase = await createClient();
+  const { data: enrolment } = await supabase
+    .from('enrolments')
+    .select('id, student_id, course_id, is_active, student:profiles(full_name, email), course:courses(title)')
+    .eq('id', enrolmentId)
+    .maybeSingle();
+  if (!enrolment) {
+    return { error: 'That enrolment no longer exists.' };
+  }
+  if (!enrolment.is_active) {
+    return { error: 'That enrolment is already revoked.' };
+  }
+
+  const { error } = await supabase
+    .from('enrolments')
+    .update({ is_active: false })
+    .eq('id', enrolmentId);
+  if (error) {
+    return { error: error.message || 'Could not revoke the enrolment' };
+  }
+
+  // Revoke the student's certificates for this course, if any.
+  const adminSupabase = await createAdminClient();
+  await adminSupabase
+    .from('certificates')
+    .update({
+      is_valid: false,
+      revoked_at: new Date().toISOString(),
+      revocation_reason: reason,
+    })
+    .eq('student_id', enrolment.student_id)
+    .eq('course_id', enrolment.course_id)
+    .eq('is_valid', true);
+
+  const studentName =
+    (enrolment.student as unknown as { full_name?: string | null; email?: string } | null)
+      ?.full_name ||
+    (enrolment.student as unknown as { email?: string } | null)?.email ||
+    'The student';
+  const courseTitle =
+    (enrolment.course as unknown as { title?: string } | null)?.title || 'the course';
+
+  await writeAuditLog(caller.userId, 'revoke_enrolment', 'enrolment', enrolmentId, {
+    student_id: enrolment.student_id,
+    course_id: enrolment.course_id,
+    reason,
+  });
+
+  revalidatePath('/admin/enrolments');
+  revalidatePath('/admin/students');
+  revalidatePath('/admin/dashboard');
+
+  return {
+    success: `Revoked ${studentName}'s enrolment in "${courseTitle}". Their certificates for this course are revoked too.`,
+  };
 }
 
 export async function updatePlatformSettings(data: Record<string, any>) {

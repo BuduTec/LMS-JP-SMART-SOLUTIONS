@@ -1,5 +1,6 @@
 import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { getCaller } from '@/lib/roles';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 /**
  * Shared community access checks (Academy 2.0 Phase 3).
@@ -109,8 +110,9 @@ export async function getCommunityAccess(courseId: string): Promise<CommunityAcc
     return { userId: caller.userId, isMember: false, isModerator: false, course: null, communitiesEnabled };
   }
 
-  // Membership: active enrolment (own row, readable by the student) OR
-  // moderator of this course. Checked BEFORE any course metadata read.
+  // Membership: active, unexpired enrolment (own row, readable by the
+  // student) OR moderator of this course. Checked BEFORE any course
+  // metadata read. (Security fix, 11 Dec 2026: expiry is enforced.)
   const [{ data: enrolment }, isModerator] = await Promise.all([
     supabase
       .from('enrolments')
@@ -118,6 +120,7 @@ export async function getCommunityAccess(courseId: string): Promise<CommunityAcc
       .eq('student_id', caller.userId)
       .eq('course_id', courseId)
       .eq('is_active', true)
+      .or(notExpiredFilter())
       .maybeSingle(),
     checkIsCourseModerator(courseId),
   ]);

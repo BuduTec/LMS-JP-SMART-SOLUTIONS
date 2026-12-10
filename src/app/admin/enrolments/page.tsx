@@ -2,6 +2,7 @@ import React from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { formatDate } from '@/lib/utils';
 import { ManualEnrolmentForm } from '@/components/admin/ManualEnrolmentForm';
+import { RevokeEnrolmentForm } from '@/components/admin/RevokeEnrolmentForm';
 
 export default async function AdminEnrolmentsPage() {
   const supabase = await createClient();
@@ -60,10 +61,19 @@ export default async function AdminEnrolmentsPage() {
                 <th className="p-4">Enrolled Date</th>
                 <th className="p-4">Notes</th>
                 <th className="p-4 text-right pr-5">Status</th>
+                <th className="p-4 text-right pr-5">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(enrolments || []).map((e: any) => (
+              {(enrolments || []).map((e: any) => {
+                const isExpired =
+                  e.expires_at && new Date(e.expires_at).getTime() <= Date.now();
+                const status = !e.is_active
+                  ? 'Revoked'
+                  : isExpired
+                    ? 'Expired'
+                    : 'Active';
+                return (
                 <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="p-4 pl-5">
                     <div className="font-bold text-jpdark">{e.student?.full_name || 'Student'}</div>
@@ -73,12 +83,24 @@ export default async function AdminEnrolmentsPage() {
                   <td className="p-4 text-jpmuted">{formatDate(e.enrolled_at)}</td>
                   <td className="p-4 text-jpmuted italic">{e.notes || 'Online checkout'}</td>
                   <td className="p-4 text-right pr-5">
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700">
-                      Active
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        status === 'Active'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : status === 'Expired'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {status}
                     </span>
                   </td>
+                  <td className="p-4 text-right pr-5">
+                    {status === 'Active' && <RevokeEnrolmentForm enrolmentId={e.id} />}
+                  </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

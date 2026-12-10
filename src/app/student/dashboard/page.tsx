@@ -6,6 +6,7 @@ import { Progress } from '@/components/ui/progress';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Enrolment, LessonProgress } from '@/types';
 import { getUnreadAnnouncementCount, getRecentDiscussions } from '@/lib/announcements';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 export default async function StudentDashboardPage() {
   const supabase = await createClient();
@@ -37,7 +38,8 @@ export default async function StudentDashboardPage() {
       )
     `)
     .eq('student_id', user.id)
-    .eq('is_active', true);
+    .eq('is_active', true)
+    .or(notExpiredFilter());
 
   const enrolments: Enrolment[] = (enrolmentsData as unknown as Enrolment[]) || [];
 

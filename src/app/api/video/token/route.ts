@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { buildYouTubeEmbedUrl } from '@/lib/youtube';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 /**
  * Returns the YouTube video ID and privacy-enhanced embed URL for a lesson,
@@ -60,9 +61,14 @@ export async function GET(request: NextRequest) {
   // can preview unpublished lessons.
   const { data: profile } = await supabase
     .from('profiles')
-    .select('role')
+    .select('role, is_active')
     .eq('id', user.id)
     .single();
+
+  // Disabled accounts (security fix, 11 Dec 2026): no video access.
+  if (profile?.is_active === false) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
 
   const isPrivileged =
     profile?.role === 'admin' ||
@@ -82,6 +88,7 @@ export async function GET(request: NextRequest) {
         .eq('student_id', user.id)
         .eq('course_id', lesson.course_id)
         .eq('is_active', true)
+        .or(notExpiredFilter())
         .maybeSingle();
 
       if (!enrolment) {

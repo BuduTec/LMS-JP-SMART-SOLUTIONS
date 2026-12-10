@@ -38,9 +38,15 @@ export async function signIn(prevState: any, formData: FormData) {
   // Determine user role for redirection
   const { data: profile } = await supabase
     .from('profiles')
-    .select('role')
+    .select('role, is_active')
     .eq('id', data.user.id)
     .single();
+
+  // Disabled accounts (security fix, 11 Dec 2026): refuse sign-in.
+  if (profile?.is_active === false) {
+    await supabase.auth.signOut();
+    return { error: 'Your account has been disabled. Please contact support.' };
+  }
 
   let target = redirectUrl;
   if (!redirectUrl || redirectUrl === '/student/dashboard') {

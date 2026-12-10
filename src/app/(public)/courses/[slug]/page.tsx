@@ -14,6 +14,7 @@ import {
 import { createClient } from '@/lib/supabase/server';
 import { formatCurrency, formatDuration } from '@/lib/utils';
 import { getCoursePrices } from '@/lib/course-prices';
+import { headers } from 'next/headers';
 import { Badge } from '@/components/ui/badge';
 import { SITE_CONFIG } from '@/lib/constants';
 import { Course, Module, Lesson } from '@/types';
@@ -140,6 +141,9 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
     <div className="py-10 space-y-12">
       <script
         type="application/ld+json"
+        // The CSP is nonce-based (security fix, 11 Dec 2026): this inline
+        // script carries the request nonce from the middleware.
+        nonce={(await headers()).get('x-nonce') ?? undefined}
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
 

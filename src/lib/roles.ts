@@ -23,10 +23,14 @@ export async function getCaller(): Promise<Caller | null> {
   if (!user) return null;
   const { data: profile } = await supabase
     .from('profiles')
-    .select('role')
+    .select('role, is_active')
     .eq('id', user.id)
     .single();
   if (!profile?.role) return null;
+  // Disabled accounts (security fix, 11 Dec 2026): a profile with
+  // is_active = false has no access anywhere, whatever its role. Every
+  // server action that resolves its caller through here refuses them.
+  if (profile.is_active === false) return null;
   return { userId: user.id, email: user.email, role: profile.role as string };
 }
 

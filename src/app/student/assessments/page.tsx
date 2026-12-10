@@ -2,6 +2,7 @@ import React from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
+import { notExpiredFilter } from '@/lib/enrolments';
 import { CheckCircle2, AlertCircle, Clock, ArrowRight, Award } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 
@@ -18,7 +19,8 @@ export default async function StudentAssessmentsListPage() {
     .from('enrolments')
     .select('course_id')
     .eq('student_id', user.id)
-    .eq('is_active', true);
+    .eq('is_active', true)
+    .or(notExpiredFilter());
 
   const courseIds = (enrolments || []).map((e) => e.course_id);
 

@@ -3,6 +3,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { createClient } from '@/lib/supabase/server';
 import { Enrolment } from '@/types';
+import { notExpiredFilter } from '@/lib/enrolments';
 import { BookOpen, PlayCircle, ArrowRight } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 
@@ -31,6 +32,7 @@ export default async function StudentCoursesPage() {
     `)
     .eq('student_id', user.id)
     .eq('is_active', true)
+    .or(notExpiredFilter())
     .order('enrolled_at', { ascending: false });
 
   const enrolments: Enrolment[] = (enrolmentsData as unknown as Enrolment[]) || [];

@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { createAdminClient } from '@/lib/supabase/server';
 import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
 import { resolveCoursePrice, isCourseCurrency } from '@/lib/course-prices';
+import { logPaymentEvent } from '@/lib/payment-audit';
 
 export async function POST(request: NextRequest) {
   try {
@@ -35,6 +36,9 @@ export async function POST(request: NextRequest) {
       sigBuffer.length !== hashBuffer.length ||
       !crypto.timingSafeEqual(sigBuffer, hashBuffer)
     ) {
+      // Audit trail (security fix, 11 Dec 2026): a failed signature is
+      // the one signal that someone is probing the webhook.
+      await logPaymentEvent({ event: 'webhook_signature_failed', provider: 'paystack' });
       return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
     }
 
@@ -43,6 +47,14 @@ export async function POST(request: NextRequest) {
     if (payload.event === 'charge.success') {
       const data = payload.data;
       const reference = data.reference;
+
+      await logPaymentEvent({
+        event: 'webhook_received',
+        provider: 'paystack',
+        reference,
+        amountMinor: typeof data.amount === 'number' ? data.amount : null,
+        currency: data.currency ?? null,
+      });
 
       const supabase = await createAdminClient();
 
@@ -114,6 +126,21 @@ export async function POST(request: NextRequest) {
           .from('payments')
           .update({ status: 'failed' })
           .eq('id', payment.id);
+        await logPaymentEvent({
+          event: 'webhook_mismatch',
+          provider: 'paystack',
+          reference,
+          paymentId: payment.id,
+          amountMinor: typeof data.amount === 'number' ? data.amount : null,
+          currency: data.currency ?? null,
+          actorId: payment.student_id,
+          details: {
+            rowAmount: payment.amount,
+            rowCurrency: payment.currency,
+            expectedAmount: expected.amount,
+            expectedCurrency: expected.currency,
+          },
+        });
         return NextResponse.json({ received: true });
       }
 
@@ -144,6 +171,16 @@ export async function POST(request: NextRequest) {
         title: "Payment Successful — You're Enrolled!",
         body: `Your payment has been verified. You now have full access to "${courseTitle}".`,
         link: `/student/courses/${payment.course_id}`,
+      });
+
+      await logPaymentEvent({
+        event: 'webhook_fulfilled',
+        provider: 'paystack',
+        reference,
+        paymentId: payment.id,
+        amountMinor: typeof data.amount === 'number' ? data.amount : null,
+        currency: data.currency ?? null,
+        actorId: payment.student_id,
       });
     }
 

@@ -3,6 +3,7 @@
 import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { notifyUsers } from '@/lib/notifications';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 export async function startAttempt(assessmentId: string) {
   const supabase = await createClient();
@@ -21,6 +22,34 @@ export async function startAttempt(assessmentId: string) {
 
   if (!assessment) return { error: 'Assessment not found' };
 
+  // Enrolment gate (security fix, 11 Dec 2026): only a student with a
+  // current enrolment in the course may start an attempt. Without this,
+  // an expired (or never-enrolled) student could take the assessment and
+  // satisfy the certificate assessment check. Staff are exempt, as in the
+  // video token route.
+  const { data: attemptProfile } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .single();
+  const attemptIsStaff =
+    attemptProfile?.role === 'admin' ||
+    attemptProfile?.role === 'super_admin' ||
+    attemptProfile?.role === 'instructor';
+  if (!attemptIsStaff) {
+    const { data: enrolment } = await supabase
+      .from('enrolments')
+      .select('id')
+      .eq('student_id', user.id)
+      .eq('course_id', assessment.course_id)
+      .eq('is_active', true)
+      .or(notExpiredFilter())
+      .maybeSingle();
+    if (!enrolment) {
+      return { error: 'An active enrolment is required to take this assessment' };
+    }
+  }
+
   // Check attempt limit
   if (assessment.max_attempts) {
     const { count } = await supabase
@@ -34,8 +63,13 @@ export async function startAttempt(assessmentId: string) {
     }
   }
 
-  // Create new attempt
-  const { data: attempt, error } = await supabase
+  // Create new attempt. Written with the ADMIN client: students have no
+  // INSERT policy on assessment_attempts (security fix, 11 Dec 2026 —
+  // the old user-scoped insert let a student write any score/passed).
+  // Ownership is set here, server-side, from the session — never from
+  // the caller.
+  const adminSupabase = await createAdminClient();
+  const { data: attempt, error } = await adminSupabase
     .from('assessment_attempts')
     .insert({
       assessment_id: assessmentId,
@@ -172,8 +206,9 @@ export async function submitAssessment(
     const marksAwarded = isCorrect ? q.marks || 1 : 0;
     earnedMarks += marksAwarded;
 
-    // Record answer (own row, user-scoped insert — answers_own_insert).
-    await supabase.from('attempt_answers').insert({
+    // Record answer with the ADMIN client: students have no INSERT
+    // policy on attempt_answers (security fix, 11 Dec 2026).
+    await adminSupabase.from('attempt_answers').insert({
       attempt_id: attemptId,
       question_id: q.id,
       selected_option_ids: selected,
@@ -185,8 +220,10 @@ export async function submitAssessment(
   const scorePercentage = totalMarks > 0 ? (earnedMarks / totalMarks) * 100 : 0;
   const passed = scorePercentage >= assessment.pass_mark;
 
-  // Update attempt record
-  await supabase
+  // Update attempt record with the ADMIN client: students have no
+  // UPDATE policy on assessment_attempts (security fix, 11 Dec 2026 —
+  // the old user-scoped update let a student set any score/passed).
+  await adminSupabase
     .from('assessment_attempts')
     .update({
       score: Math.round(scorePercentage),
