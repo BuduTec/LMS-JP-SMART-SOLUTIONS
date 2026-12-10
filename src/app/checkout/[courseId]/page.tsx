@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Lock, Loader2, CheckCircle2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { formatCurrency } from '@/lib/utils';
+import { getCoursePrices, type CourseCurrency } from '@/lib/course-prices';
 
 declare global {
   interface Window {
@@ -52,6 +53,29 @@ export default function CheckoutPage() {
   const [discountCode, setDiscountCode] = useState('');
   const [appliedDiscount, setAppliedDiscount] = useState<any>(null);
   const [validatingDiscount, setValidatingDiscount] = useState(false);
+  // Currency the student pays in (migration 20261210000001). Defaults to
+  // USD — the legacy fallback price is USD-preferred — unless the course
+  // is only priced in NGN.
+  const [currency, setCurrency] = useState<CourseCurrency>('USD');
+
+  // Prices the course actually has, from course_prices with the legacy
+  // single price as fallback. The student can only pick a currency the
+  // course is priced in; the server re-resolves the price and refuses
+  // anything else.
+  const prices = course ? getCoursePrices(course) : {};
+  const availableCurrencies = (['USD', 'NGN'] as const).filter(
+    (c) => prices[c] !== undefined
+  );
+  const priceInCurrency = prices[currency] ?? 0;
+
+  // Changing currency voids the discount: it was validated against the
+  // other currency's price. The code stays typed in; the student taps
+  // Apply again in the new currency.
+  const handleCurrencyChange = (next: CourseCurrency) => {
+    if (next === currency) return;
+    setCurrency(next);
+    setAppliedDiscount(null);
+  };
 
   useEffect(() => {
     async function loadCourse() {
@@ -66,6 +90,11 @@ export default function CheckoutPage() {
           return;
         }
         setCourse(data);
+        // Default to the course's only currency when USD is not offered.
+        const loadedPrices = getCoursePrices(data);
+        if (loadedPrices.USD === undefined && loadedPrices.NGN !== undefined) {
+          setCurrency('NGN');
+        }
       } catch (err) {
         console.error('Error loading course:', err);
         setCourseError('Could not load this course. Please try again.');
@@ -77,14 +106,15 @@ export default function CheckoutPage() {
     loadCourse();
   }, [courseId]);
 
-  // Auto-apply discount code from URL
+  // Auto-apply discount code from URL (once the course — and its
+  // currency — has loaded, so the discount is validated in the right one)
   useEffect(() => {
     const code = searchParams.get('code');
-    if (code && !appliedDiscount) {
+    if (code && course && !appliedDiscount) {
       setDiscountCode(code);
       handleApplyDiscount(code);
     }
-  }, []);
+  }, [course]);
 
   const handleApplyDiscount = async (code?: string) => {
     const codeToValidate = code || discountCode;
@@ -95,7 +125,7 @@ export default function CheckoutPage() {
 
     setValidatingDiscount(true);
     try {
-      const result = await validateDiscountCodeAction(codeToValidate, courseId);
+      const result = await validateDiscountCodeAction(codeToValidate, courseId, currency);
       if (result.error) {
         toast.error(result.error);
         setAppliedDiscount(null);
@@ -120,7 +150,7 @@ export default function CheckoutPage() {
 
     setInitiating(true);
     try {
-      const initResult = await initiatePayment(courseId, appliedDiscount?.code);
+      const initResult = await initiatePayment(courseId, appliedDiscount?.code, currency);
 
       if (initResult.error || !initResult.reference) {
         toast.error(initResult.error || 'Failed to initialize payment transaction');
@@ -176,8 +206,8 @@ export default function CheckoutPage() {
 
   const finalAmount = appliedDiscount
     ? appliedDiscount.amount
-    : (course?.price ?? 0);
-  const originalAmount = course?.price ?? 0;
+    : priceInCurrency;
+  const originalAmount = priceInCurrency;
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -243,7 +273,7 @@ export default function CheckoutPage() {
                       appliedDiscount ? 'line-through text-muted-foreground' : ''
                     }
                   >
-                    {formatCurrency(originalAmount, course?.currency)}
+                    {formatCurrency(originalAmount, currency)}
                   </span>
                 </div>
                 {appliedDiscount && (
@@ -265,7 +295,7 @@ export default function CheckoutPage() {
                       <span className="font-semibold">
                         {formatCurrency(
                           finalAmount,
-                          course?.currency || appliedDiscount.currency
+                          appliedDiscount.currency || currency
                         )}
                       </span>
                     </div>
@@ -276,7 +306,7 @@ export default function CheckoutPage() {
                   <span>
                     {formatCurrency(
                       finalAmount,
-                      course?.currency || appliedDiscount?.currency || 'NGN'
+                      appliedDiscount?.currency || currency
                     )}
                   </span>
                 </div>
@@ -346,6 +376,33 @@ export default function CheckoutPage() {
                 <CardTitle>Payment Method</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
+                {availableCurrencies.length > 1 && (
+                  <div>
+                    <p className="text-sm font-medium mb-2">Pay in</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {availableCurrencies.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => handleCurrencyChange(c)}
+                          className={`rounded-lg border px-3 py-2.5 text-sm font-semibold transition-colors ${
+                            currency === c
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-input bg-background hover:bg-muted'
+                          }`}
+                        >
+                          {c === 'USD' ? 'USD ($)' : 'NGN (₦)'} —{' '}
+                          {formatCurrency(prices[c], c)}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-2">
+                      Choose the currency you want to pay in. Each price is
+                      set separately — no conversion.
+                    </p>
+                  </div>
+                )}
+
                 <div className="p-4 border rounded-lg bg-muted/50">
                   <p className="font-medium">Paystack</p>
                   <p className="text-sm text-muted-foreground">
@@ -370,7 +427,7 @@ export default function CheckoutPage() {
                       Pay{' '}
                       {formatCurrency(
                         finalAmount,
-                        course?.currency || appliedDiscount?.currency || 'NGN'
+                        appliedDiscount?.currency || currency
                       )}
                     </>
                   )}

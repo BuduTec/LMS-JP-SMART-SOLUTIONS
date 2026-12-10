@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { createAdminClient } from '@/lib/supabase/server';
 import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
+import { resolveCoursePrice, isCourseCurrency } from '@/lib/course-prices';
 
 export async function POST(request: NextRequest) {
   try {
@@ -73,8 +74,25 @@ export async function POST(request: NextRequest) {
         price?: number | null;
         currency?: string | null;
       } | null;
+      // The expected amount is the course price in the currency the student
+      // actually paid (course_prices row when set, migration 20261210000001),
+      // less any discount — never the other currency's price.
+      let expectedCourse: { price: number | null; currency: string | null } = {
+        price: courseRow?.price ?? null,
+        currency: courseRow?.currency ?? null,
+      };
+      if (isCourseCurrency(payment.currency)) {
+        const resolved = await resolveCoursePrice(
+          supabase,
+          payment.course_id,
+          payment.currency
+        );
+        if (resolved) {
+          expectedCourse = { price: resolved.amount, currency: resolved.currency };
+        }
+      }
       const expected = expectedPaymentAmount(
-        { price: courseRow?.price ?? null, currency: courseRow?.currency ?? null },
+        expectedCourse,
         payment.discount_amount
       );
       const amountMatches =

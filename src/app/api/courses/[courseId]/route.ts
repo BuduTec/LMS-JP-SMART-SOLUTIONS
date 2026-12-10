@@ -11,7 +11,7 @@ export async function GET(
   const supabase = createPublicClient();
   const { data: course } = await supabase
     .from('courses')
-    .select('id, title, slug, short_description, image_url, price, currency, mode, duration_text')
+    .select('id, title, slug, short_description, image_url, price, currency, mode, duration_text, course_prices(currency, amount)')
     .or(`id.eq.${courseId},slug.eq.${courseId}`)
     .maybeSingle();
 

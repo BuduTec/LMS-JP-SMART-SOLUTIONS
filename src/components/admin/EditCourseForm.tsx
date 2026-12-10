@@ -29,6 +29,16 @@ export function EditCourseForm({
     {} as FormActionState
   );
 
+  // Per-currency prices (migration 20261210000001): prefer the
+  // course_prices rows; fall back to the legacy single price when it is
+  // in that currency (courses created before per-currency pricing).
+  const priceUSD =
+    course.course_prices?.find((p) => p.currency === 'USD')?.amount ??
+    (course.currency === 'USD' ? course.price : null);
+  const priceNGN =
+    course.course_prices?.find((p) => p.currency === 'NGN')?.amount ??
+    (course.currency === 'NGN' ? course.price : null);
+
   return (
     <Card className="border border-slate-200 bg-white">
       <CardHeader>
@@ -115,26 +125,32 @@ export function EditCourseForm({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="price">Tuition Fee</Label>
+              <Label htmlFor="priceUSD">Price (USD)</Label>
               <Input
-                id="price"
-                name="price"
+                id="priceUSD"
+                name="priceUSD"
                 type="number"
-                defaultValue={course.price || ''}
+                min="0"
+                step="any"
+                defaultValue={priceUSD ?? ''}
+                placeholder="e.g. 150"
               />
+              <p className="text-xs text-jpmuted">
+                Optional. Set one or both — students choose their currency at checkout.
+              </p>
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="currency">Currency</Label>
-              <select
-                id="currency"
-                name="currency"
-                defaultValue={course.currency || 'USD'}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold"
-              >
-                <option value="USD">USD ($)</option>
-                <option value="NGN">NGN (₦)</option>
-              </select>
+              <Label htmlFor="priceNGN">Price (NGN)</Label>
+              <Input
+                id="priceNGN"
+                name="priceNGN"
+                type="number"
+                min="0"
+                step="any"
+                defaultValue={priceNGN ?? ''}
+                placeholder="e.g. 250000"
+              />
             </div>
           </div>
 
