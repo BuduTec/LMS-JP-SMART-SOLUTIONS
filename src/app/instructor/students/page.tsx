@@ -9,7 +9,7 @@ export default async function InstructorStudentsPage() {
     .from('enrolments')
     .select(`
       *,
-      student:profiles(full_name, email, phone),
+      student:profiles!enrolments_student_id_fkey(full_name, email, phone),
       course:courses(title)
     `)
     .order('enrolled_at', { ascending: false });
