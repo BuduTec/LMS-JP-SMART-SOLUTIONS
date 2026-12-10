@@ -93,29 +93,32 @@ export function NewCourseForm({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="price">Tuition Fee</Label>
+              <Label htmlFor="priceUSD">Price (USD)</Label>
               <Input
-                id="price"
-                name="price"
+                id="priceUSD"
+                name="priceUSD"
                 type="number"
-                step="1000"
+                min="0"
+                step="any"
                 placeholder="e.g. 150"
               />
+              <p className="text-xs text-jpmuted">
+                Optional. Set one or both — students choose their currency at checkout.
+              </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="space-y-1.5">
-              <Label htmlFor="currency">Currency</Label>
-              <select
-                id="currency"
-                name="currency"
-                defaultValue="USD"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold"
-              >
-                <option value="USD">USD ($)</option>
-                <option value="NGN">NGN (₦)</option>
-              </select>
+              <Label htmlFor="priceNGN">Price (NGN)</Label>
+              <Input
+                id="priceNGN"
+                name="priceNGN"
+                type="number"
+                min="0"
+                step="any"
+                placeholder="e.g. 250000"
+              />
             </div>
 
             <div className="space-y-1.5">

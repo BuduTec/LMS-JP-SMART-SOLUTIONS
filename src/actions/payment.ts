@@ -4,6 +4,11 @@ import { createClient, createAdminClient, getSupabaseConfig } from '@/lib/supaba
 import { revalidatePath } from 'next/cache';
 import { validateDiscountCode, incrementDiscountCodeUse, type DiscountValidation } from './discount';
 import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
+import {
+  resolveCoursePrice,
+  isCourseCurrency,
+  type CourseCurrency,
+} from '@/lib/course-prices';
 
 // Paystack keys required for checkout. There is NO simulated payment path
 // in this file (audit C1, fixed 4 Dec 2026): without the keys the actions
@@ -18,7 +23,11 @@ function paystackConfigured(): boolean {
   );
 }
 
-export async function initiatePayment(courseId: string, discountCode?: string) {
+export async function initiatePayment(
+  courseId: string,
+  discountCode?: string,
+  currency?: string
+) {
   // getSupabaseConfig() throws when Supabase is unconfigured (fail-closed).
   getSupabaseConfig();
   const supabase = await createClient();
@@ -39,6 +48,19 @@ export async function initiatePayment(courseId: string, discountCode?: string) {
     };
   }
 
+  // The student chooses a currency at checkout when the course is priced
+  // in both (migration 20261210000001). The price is resolved server-side
+  // for that currency and refused when the course has no price in it —
+  // the client never picks the amount. No currency given means the legacy
+  // single price.
+  let requestedCurrency: CourseCurrency | null = null;
+  if (currency !== undefined) {
+    if (!isCourseCurrency(currency)) {
+      return { error: 'Choose USD or NGN' };
+    }
+    requestedCurrency = currency;
+  }
+
   // A discount code is always re-validated server-side here; the amount the
   // client shows is never trusted. On failure no payment is created.
   // validateDiscountCode returns a flat discriminated union: { valid: true,
@@ -48,7 +70,11 @@ export async function initiatePayment(courseId: string, discountCode?: string) {
   // one, so every valid code was rejected as "Invalid discount code".
   let discount: DiscountValidation | null = null;
   if (discountCode) {
-    const validation = await validateDiscountCode(discountCode, courseId);
+    const validation = await validateDiscountCode(
+      discountCode,
+      courseId,
+      requestedCurrency ?? undefined
+    );
     if (!validation.valid) {
       return { error: validation.error };
     }
@@ -78,8 +104,19 @@ export async function initiatePayment(courseId: string, discountCode?: string) {
     .toString(36)
     .substring(2, 8)
     .toUpperCase()}`;
-  const amount = discount ? discount.amount : course.price ?? 50000;
-  const currency = course.currency ?? 'NGN';
+  let amount: number;
+  let chargeCurrency: string;
+  if (requestedCurrency) {
+    const resolved = await resolveCoursePrice(supabase, courseId, requestedCurrency);
+    if (!resolved) {
+      return { error: `This course is not priced in ${requestedCurrency}` };
+    }
+    amount = discount ? discount.amount : resolved.amount;
+    chargeCurrency = resolved.currency;
+  } else {
+    amount = discount ? discount.amount : course.price ?? 50000;
+    chargeCurrency = course.currency ?? 'NGN';
+  }
 
   // Create pending payment record
   const { data: payment, error: paymentError } = await supabase
@@ -88,7 +125,7 @@ export async function initiatePayment(courseId: string, discountCode?: string) {
       student_id: user.id,
       course_id: courseId,
       amount,
-      currency,
+      currency: chargeCurrency,
       payment_reference: reference,
       status: 'pending',
       discount_code: discount?.code ?? null,
@@ -110,7 +147,7 @@ export async function initiatePayment(courseId: string, discountCode?: string) {
   return {
     reference,
     amount,
-    currency,
+    currency: chargeCurrency,
     publicKey: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '',
     email: user.email || '',
   };
@@ -227,8 +264,25 @@ export async function verifyPayment(reference: string) {
     price?: number | null;
     currency?: string | null;
   } | null;
+  // The expected amount is the course price in the currency the student
+  // actually paid (course_prices row when set, migration 20261210000001),
+  // less any discount — never the other currency's price.
+  let expectedCourse: { price: number | null; currency: string | null } = {
+    price: courseRow?.price ?? null,
+    currency: courseRow?.currency ?? null,
+  };
+  if (isCourseCurrency(payment.currency)) {
+    const resolved = await resolveCoursePrice(
+      adminSupabase,
+      payment.course_id,
+      payment.currency
+    );
+    if (resolved) {
+      expectedCourse = { price: resolved.amount, currency: resolved.currency };
+    }
+  }
   const expected = expectedPaymentAmount(
-    { price: courseRow?.price ?? null, currency: courseRow?.currency ?? null },
+    expectedCourse,
     payment.discount_amount
   );
   const amountMatches =

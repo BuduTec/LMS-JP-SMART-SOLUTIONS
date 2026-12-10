@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/server';
 import { formatCurrency, formatDuration } from '@/lib/utils';
+import { getCoursePrices } from '@/lib/course-prices';
 import { Badge } from '@/components/ui/badge';
 import { SITE_CONFIG } from '@/lib/constants';
 import { Course, Module, Lesson } from '@/types';
@@ -70,6 +71,7 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
     .from('courses')
     .select(`
       *,
+      course_prices(currency, amount),
       category:categories(id, name, slug),
       instructor:profiles!courses_instructor_id_fkey(id, full_name, bio, avatar_url),
       modules(
@@ -112,6 +114,14 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
       : course.total_duration_minutes
         ? formatDuration(course.total_duration_minutes)
         : course.duration_text || 'Self-paced';
+
+  // Per-currency prices (migration 20261210000001): show both when the
+  // admin set both, otherwise the single price as before.
+  const prices = getCoursePrices(course);
+  const priceLabel =
+    prices.USD !== undefined && prices.NGN !== undefined
+      ? `${formatCurrency(prices.USD, 'USD')} · ${formatCurrency(prices.NGN, 'NGN')}`
+      : formatCurrency(course.price, course.currency);
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -302,7 +312,7 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
                   Course Investment
                 </span>
                 <div className="text-3xl font-extrabold text-jpdark mt-1">
-                  {formatCurrency(course.price, course.currency)}
+                  {priceLabel}
                 </div>
                 <p className="text-xs text-jpmuted mt-1">
                   Single payment • Full lifetime access to lessons & workbooks

@@ -20,6 +20,7 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
     .from('courses')
     .select(`
       *,
+      course_prices(currency, amount),
       modules(
         id,
         title,

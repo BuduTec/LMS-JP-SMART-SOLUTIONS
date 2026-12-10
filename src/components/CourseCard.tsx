@@ -4,6 +4,7 @@ import Image from 'next/image';
 import { Clock, BookOpen, ArrowRight } from 'lucide-react';
 import { Course } from '@/types';
 import { formatCurrency, formatDuration } from '@/lib/utils';
+import { getCoursePrices } from '@/lib/course-prices';
 import { Badge } from '@/components/ui/badge';
 
 interface CourseCardProps {
@@ -21,6 +22,14 @@ export function CourseCard({ course }: CourseCardProps) {
       : course.total_duration_minutes
         ? formatDuration(course.total_duration_minutes)
         : course.duration_text || 'Self-paced';
+
+  // Per-currency prices (migration 20261210000001): show both when the
+  // admin set both, otherwise the single price as before.
+  const prices = getCoursePrices(course);
+  const priceLabel =
+    prices.USD !== undefined && prices.NGN !== undefined
+      ? `${formatCurrency(prices.USD, 'USD')} · ${formatCurrency(prices.NGN, 'NGN')}`
+      : formatCurrency(course.price, course.currency);
 
   const defaultPlaceholder = 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=800&q=80';
 
@@ -88,7 +97,7 @@ export function CourseCard({ course }: CourseCardProps) {
             <div>
               <span className="text-xs text-jpmuted block">Tuition Fee</span>
               <span className="text-lg font-extrabold text-jpdark">
-                {formatCurrency(course.price, course.currency)}
+                {priceLabel}
               </span>
             </div>
             <Link

@@ -4,6 +4,11 @@ import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { requireRole } from '@/lib/roles';
+import {
+  resolveCoursePrice,
+  isCourseCurrency,
+  type CourseCurrency,
+} from '@/lib/course-prices';
 
 export type DiscountType = 'percentage' | 'fixed';
 export type DiscountAppliesTo = 'all' | 'course';
@@ -54,39 +59,20 @@ function normaliseCode(raw: string | null | undefined): string {
 }
 
 /**
- * Resolve a course price from the courses table only (Phase 1: no seeded
- * courses). Returns null when the course cannot be found or has no price.
- */
-async function resolveCoursePrice(courseId: string): Promise<{
-  price: number;
-  currency: string;
-} | null> {
-  try {
-    const adminSupabase = await createAdminClient();
-    const { data: course } = await adminSupabase
-      .from('courses')
-      .select('id, price, currency')
-      .eq('id', courseId)
-      .single();
-    if (course && typeof course.price === 'number') {
-      return { price: course.price, currency: course.currency || 'NGN' };
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-/**
  * Validate a discount code for a course, server-side only.
  * Never trusts a price or discount from the client: the price is resolved
  * here and the discounted amount is computed here.
  * Does NOT consume a use — the caller increments used_count only once a
  * payment is actually created (see initiatePayment).
+ *
+ * The discount is computed against the price the student will actually
+ * pay: in the requested currency when one is given (refused when the
+ * course has no price in it), otherwise the course's default price.
  */
 export async function validateDiscountCode(
   code: string,
-  courseId: string
+  courseId: string,
+  currency?: string
 ): Promise<DiscountValidation | { valid: false; error: string }> {
   const normalised = normaliseCode(code);
   if (!normalised) {
@@ -132,12 +118,37 @@ export async function validateDiscountCode(
     return { valid: false, error: 'This discount code does not apply to this course' };
   }
 
-  const resolved = await resolveCoursePrice(courseId);
+  // Service-role price lookup: the price is resolved here, never from the
+  // client. With a currency, it must be a price the course actually has
+  // in that currency; without one, the course's default price applies.
+  const adminSupabase = await createAdminClient();
+  let resolved: { amount: number; currency: CourseCurrency } | null = null;
+  if (currency !== undefined) {
+    if (!isCourseCurrency(currency)) {
+      return { valid: false, error: 'Choose USD or NGN' };
+    }
+    resolved = await resolveCoursePrice(adminSupabase, courseId, currency);
+    if (!resolved) {
+      return { valid: false, error: `This course is not priced in ${currency}` };
+    }
+  } else {
+    const { data: course } = await adminSupabase
+      .from('courses')
+      .select('id, price, currency')
+      .eq('id', courseId)
+      .single();
+    if (course && typeof course.price === 'number') {
+      resolved = {
+        amount: course.price,
+        currency: course.currency === 'NGN' ? 'NGN' : 'USD',
+      };
+    }
+  }
   if (!resolved) {
     return { valid: false, error: 'Course price could not be determined' };
   }
 
-  const originalAmount = Math.round(resolved.price);
+  const originalAmount = Math.round(resolved.amount);
   let discountAmount: number;
   if (row.discount_type === 'percentage') {
     discountAmount = Math.round((originalAmount * Number(row.value)) / 100);
@@ -169,9 +180,10 @@ export async function validateDiscountCode(
  */
 export async function validateDiscountCodeAction(
   code: string,
-  courseId: string
+  courseId: string,
+  currency?: string
 ): Promise<{ discountCode?: AppliedDiscount; error?: string }> {
-  const validation = await validateDiscountCode(code, courseId);
+  const validation = await validateDiscountCode(code, courseId, currency);
   if (!validation.valid) {
     return { error: validation.error };
   }

@@ -112,6 +112,77 @@ function parseCoursePace(value: unknown): { pace: 'live' | 'self_paced' } | { er
 }
 
 /**
+ * Parse an optional per-currency price from the admin course form
+ * (migration 20261210000001). Empty means "no price in this currency"
+ * (null). A provided value must be a finite number greater than 0 —
+ * anything else is a mistyped or tampered submission and is rejected,
+ * not silently coerced (the old code used parseFloat, which accepted
+ * "150abc" as 150).
+ */
+function parseCoursePrice(value: unknown): { price: number | null } | { error: string } {
+  if (value === null || value === undefined || value === '') return { price: null };
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { error: 'Prices must be positive numbers' };
+  }
+  return { price: amount };
+}
+
+/**
+ * Derive the legacy single price/currency on courses from the
+ * per-currency prices. USD is preferred when both are set, so existing
+ * checkout and catalogue code (which only knows one price) keeps
+ * showing dollars.
+ */
+function legacyCoursePrice(
+  priceUSD: number | null,
+  priceNGN: number | null
+): { price: number | null; currency: string } {
+  if (priceUSD !== null) return { price: priceUSD, currency: 'USD' };
+  if (priceNGN !== null) return { price: priceNGN, currency: 'NGN' };
+  return { price: null, currency: 'USD' };
+}
+
+/**
+ * Write the per-currency prices for a course: upsert each provided price,
+ * delete the row for a currency left blank (blank means "no price in this
+ * currency"). Uses the caller's client, so RLS (course_prices_admin_all)
+ * applies. Returns an error string on failure, null on success.
+ */
+async function syncCoursePrices(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  courseId: string,
+  priceUSD: number | null,
+  priceNGN: number | null
+): Promise<string | null> {
+  const rows: { course_id: string; currency: string; amount: number }[] = [];
+  if (priceUSD !== null) {
+    rows.push({ course_id: courseId, currency: 'USD', amount: priceUSD });
+  }
+  if (priceNGN !== null) {
+    rows.push({ course_id: courseId, currency: 'NGN', amount: priceNGN });
+  }
+  if (rows.length > 0) {
+    const { error } = await supabase
+      .from('course_prices')
+      .upsert(rows, { onConflict: 'course_id,currency' });
+    if (error) return error.message || 'Could not save course prices';
+  }
+  for (const currency of ['USD', 'NGN'] as const) {
+    const provided = currency === 'USD' ? priceUSD : priceNGN;
+    if (provided === null) {
+      const { error } = await supabase
+        .from('course_prices')
+        .delete()
+        .eq('course_id', courseId)
+        .eq('currency', currency);
+      if (error) return error.message || 'Could not save course prices';
+    }
+  }
+  return null;
+}
+
+/**
  * Create a course (admin / super_admin only).
  *
  * Wired with useActionState on the admin new-course form, so the signature
@@ -128,8 +199,14 @@ export async function createCourse(
   const shortDescription = (formData.get('shortDescription') as string)?.trim();
   const description = (formData.get('description') as string)?.trim();
   const categoryId = formData.get('categoryId') as string;
-  const price = parseFloat(formData.get('price') as string) || null;
-  const currency = (formData.get('currency') as string)?.trim() || 'USD';
+  // Per-currency prices (migration 20261210000001): each optional, the
+  // student chooses at checkout. The legacy single price/currency below
+  // is derived from them (USD preferred) for code that knows one price.
+  const parsedUSD = parseCoursePrice(formData.get('priceUSD'));
+  if ('error' in parsedUSD) return { error: parsedUSD.error };
+  const parsedNGN = parseCoursePrice(formData.get('priceNGN'));
+  if ('error' in parsedNGN) return { error: parsedNGN.error };
+  const { price, currency } = legacyCoursePrice(parsedUSD.price, parsedNGN.price);
   const durationText = (formData.get('durationText') as string)?.trim() || null;
   const instructorName = (formData.get('instructorName') as string)?.trim() || null;
   const mode = (formData.get('mode') as string) || 'Online';
@@ -143,9 +220,6 @@ export async function createCourse(
   const talkEnabled = formData.get('talkEnabled') === 'on';
 
   if (!title) return { error: 'Course title is required' };
-  if (currency !== 'NGN' && currency !== 'USD') {
-    return { error: 'Currency must be NGN or USD' };
-  }
 
   // Optional course image: validate + upload to Supabase Storage and store
   // the public URL on the new course. No file = image_url stays null.
@@ -182,13 +256,19 @@ export async function createCourse(
     .select('id')
     .single();
 
-  if (error) {
-    return { error: error.message || 'Could not create the course' };
+  if (error || !course) {
+    return { error: error?.message || 'Could not create the course' };
   }
 
-  if (course) {
-    await writeAuditLog(caller.userId, 'create_course', 'course', course.id, { title, slug });
+  // Per-currency prices. If the price write fails, roll the course back:
+  // a course without its prices would charge the wrong amount.
+  const priceError = await syncCoursePrices(supabase, course.id, parsedUSD.price, parsedNGN.price);
+  if (priceError) {
+    await supabase.from('courses').delete().eq('id', course.id);
+    return { error: priceError };
   }
+
+  await writeAuditLog(caller.userId, 'create_course', 'course', course.id, { title, slug });
 
   revalidatePath('/admin/courses');
   revalidatePath('/admin/dashboard');
@@ -215,8 +295,14 @@ export async function updateCourse(
   const shortDescription = (formData.get('shortDescription') as string)?.trim();
   const description = (formData.get('description') as string)?.trim();
   const categoryId = formData.get('categoryId') as string;
-  const price = parseFloat(formData.get('price') as string) || null;
-  const currency = (formData.get('currency') as string)?.trim() || 'USD';
+  // Per-currency prices (migration 20261210000001): each optional, the
+  // student chooses at checkout. The legacy single price/currency below
+  // is derived from them (USD preferred) for code that knows one price.
+  const parsedUSD = parseCoursePrice(formData.get('priceUSD'));
+  if ('error' in parsedUSD) return { error: parsedUSD.error };
+  const parsedNGN = parseCoursePrice(formData.get('priceNGN'));
+  if ('error' in parsedNGN) return { error: parsedNGN.error };
+  const { price, currency } = legacyCoursePrice(parsedUSD.price, parsedNGN.price);
   const durationText = (formData.get('durationText') as string)?.trim() || null;
   const instructorName = (formData.get('instructorName') as string)?.trim() || null;
   const mode = formData.get('mode') as string;
@@ -227,9 +313,6 @@ export async function updateCourse(
   if ('error' in parsedPace) return { error: parsedPace.error };
 
   if (!title) return { error: 'Course title is required' };
-  if (currency !== 'NGN' && currency !== 'USD') {
-    return { error: 'Currency must be NGN or USD' };
-  }
   if (status && !['draft', 'coming_soon', 'published', 'archived'].includes(status)) {
     return { error: 'Invalid course status' };
   }
@@ -269,6 +352,14 @@ export async function updateCourse(
 
   if (error) {
     return { error: error.message || 'Could not update the course' };
+  }
+
+  // Per-currency prices. If this write fails the course row already has
+  // the new fallback price, so checkout keeps working — but the form
+  // reports the error so the admin retries the save.
+  const priceError = await syncCoursePrices(supabase, courseId, parsedUSD.price, parsedNGN.price);
+  if (priceError) {
+    return { error: priceError };
   }
 
   revalidatePath('/admin/courses');

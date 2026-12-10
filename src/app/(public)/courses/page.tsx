@@ -26,6 +26,7 @@ export default async function CoursesPage({ searchParams }: CoursesPageProps) {
       .from('courses')
       .select(`
         *,
+        course_prices(currency, amount),
         category:categories(id, name, slug)
       `)
       .order('sort_order', { ascending: true });
