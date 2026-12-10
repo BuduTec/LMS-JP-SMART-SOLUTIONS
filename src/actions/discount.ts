@@ -4,6 +4,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { requireRole } from '@/lib/roles';
+import { checkRateLimit } from '@/lib/rate-limit';
 import {
   resolveCoursePrice,
   isCourseCurrency,
@@ -183,6 +184,19 @@ export async function validateDiscountCodeAction(
   courseId: string,
   currency?: string
 ): Promise<{ discountCode?: AppliedDiscount; error?: string }> {
+  // Rate limit (security fix, 11 Dec 2026): discount codes must not be
+  // guessable without limit. Signed-in users get a per-user bucket;
+  // anonymous callers share one bucket (they cannot complete checkout
+  // anyway, so denying anonymous checks is low-impact).
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const limit = await checkRateLimit(`discount:${user?.id ?? 'anon'}`, 10, 600);
+  if (!limit.allowed) {
+    return { error: limit.message };
+  }
+
   const validation = await validateDiscountCode(code, courseId, currency);
   if (!validation.valid) {
     return { error: validation.error };
@@ -206,23 +220,26 @@ export async function validateDiscountCodeAction(
   };
 }
 
-/** Increment used_count by 1. Called once a payment using the code is created. */
-export async function incrementDiscountCodeUse(discountCodeId: string): Promise<void> {
-  try {
-    const adminSupabase = await createAdminClient();
-    const { data } = await adminSupabase
-      .from('discount_codes')
-      .select('used_count')
-      .eq('id', discountCodeId)
-      .single();
-    if (!data) return;
-    await adminSupabase
-      .from('discount_codes')
-      .update({ used_count: (data.used_count || 0) + 1, updated_at: new Date().toISOString() })
-      .eq('id', discountCodeId);
-  } catch {
-    // Usage counting is best-effort; a failed increment must not block checkout.
+/**
+ * Atomically consume one use of a discount code (security fix, 11 Dec 2026).
+ *
+ * One UPDATE with the remaining-uses condition, executed inside the
+ * SECURITY DEFINER function increment_discount_use — never read-then-write,
+ * so two simultaneous checkouts cannot both consume a single-use code.
+ *
+ * Returns false when the code is exhausted (or the row is missing).
+ * Throws on a database error: the caller must fail the checkout closed
+ * instead of silently under-counting uses.
+ */
+export async function incrementDiscountCodeUse(discountCodeId: string): Promise<boolean> {
+  const adminSupabase = await createAdminClient();
+  const { data, error } = await adminSupabase.rpc('increment_discount_use', {
+    p_code_id: discountCodeId,
+  });
+  if (error) {
+    throw new Error(error.message || 'Could not record discount use');
   }
+  return data === true;
 }
 
 export async function createDiscountCode(formData: FormData) {

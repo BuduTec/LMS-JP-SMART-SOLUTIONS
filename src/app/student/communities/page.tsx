@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { MessageSquare, Megaphone, ArrowRight } from 'lucide-react';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 /**
  * Communities index: the student's enrolled courses, each linking to
@@ -47,6 +48,7 @@ export default async function StudentCommunitiesPage() {
     .select('course_id')
     .eq('student_id', user.id)
     .eq('is_active', true)
+    .or(notExpiredFilter())
     .order('enrolled_at', { ascending: false });
   const courseIds = [...new Set((enrolmentsData || []).map((e: any) => e.course_id))];
 

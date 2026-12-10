@@ -4,6 +4,8 @@ import { createClient, createAdminClient, getSupabaseConfig } from '@/lib/supaba
 import { revalidatePath } from 'next/cache';
 import { validateDiscountCode, incrementDiscountCodeUse, type DiscountValidation } from './discount';
 import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
+import { checkRateLimit } from '@/lib/rate-limit';
+import { logPaymentEvent } from '@/lib/payment-audit';
 import {
   resolveCoursePrice,
   isCourseCurrency,
@@ -37,6 +39,13 @@ export async function initiatePayment(
 
   if (!user) {
     return { error: 'Sign in to enrol in this course.' };
+  }
+
+  // Rate limit (security fix, 11 Dec 2026): payment initiation is capped
+  // per student so checkout cannot be hammered.
+  const limit = await checkRateLimit(`pay:${user.id}`, 5, 600);
+  if (!limit.allowed) {
+    return { error: limit.message };
   }
 
   // Fail closed: without Paystack keys there is no checkout at all — no
@@ -139,10 +148,43 @@ export async function initiatePayment(
     return { error: 'Failed to initialize payment transaction' };
   }
 
-  // Increment discount code usage once per initiation
+  // Consume one use of the discount code atomically (security fix,
+  // 11 Dec 2026). If the code is exhausted, or the increment fails, the
+  // pending payment is marked failed and the checkout is refused — a
+  // live payment must never carry a discount that was not recorded.
   if (discount) {
-    await incrementDiscountCodeUse(discount.discountCodeId);
+    let consumed = false;
+    let incrementError = false;
+    try {
+      consumed = await incrementDiscountCodeUse(discount.discountCodeId);
+    } catch (err) {
+      console.error('Discount increment failed:', err);
+      incrementError = true;
+    }
+    if (!consumed) {
+      const adminSupabase = await createAdminClient();
+      await adminSupabase
+        .from('payments')
+        .update({ status: 'failed' })
+        .eq('id', payment.id);
+      return {
+        error: incrementError
+          ? 'Could not apply the discount code. Please try again.'
+          : 'This discount code has reached its usage limit.',
+      };
+    }
   }
+
+  // Audit trail (security fix, 11 Dec 2026).
+  await logPaymentEvent({
+    event: 'initiated',
+    provider: 'paystack',
+    reference,
+    paymentId: payment.id,
+    amountMinor: Math.round(amount * 100),
+    currency: chargeCurrency,
+    actorId: user.id,
+  });
 
   return {
     reference,
@@ -252,6 +294,15 @@ export async function verifyPayment(reference: string) {
       .update({ status: 'failed' })
       .eq('id', payment.id);
 
+    await logPaymentEvent({
+      event: 'verification_failed',
+      provider: 'paystack',
+      reference,
+      paymentId: payment.id,
+      currency: payment.currency,
+      actorId: user.id,
+    });
+
     return { error: 'Payment could not be verified by Paystack' };
   }
 
@@ -305,6 +356,21 @@ export async function verifyPayment(reference: string) {
       .from('payments')
       .update({ status: 'failed' })
       .eq('id', payment.id);
+    await logPaymentEvent({
+      event: 'verification_mismatch',
+      provider: 'paystack',
+      reference,
+      paymentId: payment.id,
+      amountMinor: verifiedAmountMinor,
+      currency: verifiedCurrency,
+      actorId: user.id,
+      details: {
+        rowAmount: payment.amount,
+        rowCurrency: payment.currency,
+        expectedAmount: expected.amount,
+        expectedCurrency: expected.currency,
+      },
+    });
     return {
       error:
         'The payment amount does not match this course price. Please contact support.',
@@ -346,6 +412,16 @@ export async function verifyPayment(reference: string) {
 
   revalidatePath('/student/courses');
   revalidatePath(`/courses/${payment.course_id}`);
+
+  await logPaymentEvent({
+    event: 'verified',
+    provider: 'paystack',
+    reference,
+    paymentId: payment.id,
+    amountMinor: verifiedAmountMinor,
+    currency: verifiedCurrency,
+    actorId: payment.student_id,
+  });
 
   return {
     success: true,

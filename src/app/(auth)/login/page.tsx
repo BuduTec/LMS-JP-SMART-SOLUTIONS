@@ -63,6 +63,7 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const redirectUrl = searchParams.get('redirect') || '/student/dashboard';
   const errorParam = searchParams.get('error');
+  const disabledParam = searchParams.get('disabled');
 
   const [state, formAction, isPending] = useActionState(signIn, null);
 
@@ -88,6 +89,13 @@ function LoginForm() {
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{state.error}</span>
+            </div>
+          )}
+
+          {disabledParam === '1' && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>Your account has been disabled. Please contact support.</span>
             </div>
           )}
 

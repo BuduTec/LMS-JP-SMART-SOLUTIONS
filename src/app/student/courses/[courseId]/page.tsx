@@ -14,6 +14,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { Progress } from '@/components/ui/progress';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 interface StudentCoursePageProps {
   params: Promise<{
@@ -66,14 +67,15 @@ export default async function StudentCourseOverviewPage({
   const course = courseData as unknown as Course;
 
   // Enrolment is verified for EVERY course (audit H2): no seeded-course
-  // exemption. A student without an active enrolment goes back to the
-  // catalogue.
+  // exemption. A student without an active, unexpired enrolment goes back
+  // to the catalogue (security fix, 11 Dec 2026: expiry is enforced).
   const { data: enrolment } = await supabase
     .from('enrolments')
     .select('id, is_active')
     .eq('student_id', user.id)
     .eq('course_id', course.id)
     .eq('is_active', true)
+    .or(notExpiredFilter())
     .single();
 
   if (!enrolment) {

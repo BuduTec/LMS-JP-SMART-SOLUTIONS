@@ -1,5 +1,6 @@
 import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { getCaller } from '@/lib/roles';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 /**
  * Announcement eligibility + read tracking (spec §2.2 / §2.5).
@@ -44,7 +45,8 @@ export async function getAnnouncementEligibility(): Promise<AnnouncementEligibil
     .from('enrolments')
     .select('course_id')
     .eq('student_id', caller.userId)
-    .eq('is_active', true);
+    .eq('is_active', true)
+    .or(notExpiredFilter());
   const enrolledCourseIds = [...new Set((enrolments || []).map((e: { course_id: string }) => e.course_id))];
 
   return {

@@ -30,6 +30,11 @@ function loadPaystackScript(): Promise<boolean> {
     const script = document.createElement('script');
     script.src = 'https://js.paystack.co/v1/inline.js';
     script.async = true;
+    // The CSP is nonce-based (security fix, 11 Dec 2026): a script tag
+    // created without the request nonce is blocked. The middleware puts
+    // the nonce on the document element for exactly this.
+    const nonce = document.documentElement.dataset.nonce;
+    if (nonce) script.nonce = nonce;
     script.onload = () => resolve(true);
     script.onerror = () => resolve(false);
     document.body.appendChild(script);

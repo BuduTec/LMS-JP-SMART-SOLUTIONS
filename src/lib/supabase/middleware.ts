@@ -37,7 +37,74 @@ function isPublicPath(pathname: string): boolean {
   return false;
 }
 
+/**
+ * Content-Security-Policy with a per-request nonce (security fix, 11 Dec 2026).
+ *
+ * The old policy kept 'unsafe-inline' on script-src because Next.js inlines
+ * its RSC/flight data in <script> tags and course pages inline JSON-LD.
+ * The nonce replaces it: the middleware generates one nonce per request,
+ * puts it in the CSP header and in the request headers as x-nonce (so
+ * Next.js applies it to the inline scripts it renders), and the scripts
+ * the app renders itself (JSON-LD, the Paystack loader) read it from
+ * headers() / the document element.
+ *
+ * Hosts the app actually loads, verified from the code — add a host here
+ * BEFORE introducing any new third-party embed, font, or script:
+ * - Supabase (API/Auth/Storage): wloxgtyqwktyksgqiitu.supabase.co
+ * - Paystack inline checkout: js.paystack.co (script), checkout.paystack.com
+ *   (payment iframe), api.paystack.co (gateway API)
+ * - Cloudflare Stream player: iframe.videodelivery.net (frame),
+ *   videodelivery.net / *.cloudflarestream.com (media/posters)
+ * - Images: images.unsplash.com (default course art), Supabase storage,
+ *   plus admin-controlled image_url / avatar_url values, which can point at
+ *   any HTTPS host — hence `https:` on img-src (images cannot execute code).
+ * - style-src keeps 'unsafe-inline': React renders style props as inline
+ *   style attributes throughout the app, and styles cannot execute code.
+ *   This is the same compromise the Next.js docs example uses.
+ * - No X-Frame-Options header: framing is controlled by `frame-ancestors
+ *   'self'` in this CSP instead (one consistent mechanism, no conflicts).
+ */
+function buildContentSecurityPolicy(nonce: string): string {
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}' https://js.paystack.co`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data:",
+    "connect-src 'self' https://wloxgtyqwktyksgqiitu.supabase.co https://api.paystack.co",
+    "frame-src 'self' https://iframe.videodelivery.net https://checkout.paystack.com",
+    "media-src 'self' https://videodelivery.net https://*.cloudflarestream.com",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+    'upgrade-insecure-requests',
+  ].join('; ');
+}
+
 export async function updateSession(request: NextRequest) {
+  // One nonce per request. It goes into the CSP response header and into
+  // the request headers as x-nonce, so Next.js applies it to the inline
+  // scripts it renders and server components can read it for the scripts
+  // they render themselves.
+  const nonce = crypto.randomUUID();
+  const cspHeader = buildContentSecurityPolicy(nonce);
+
+  // Build the pass-through response carrying the nonce request header and
+  // the CSP response header. Rebuilt whenever session cookies are
+  // refreshed, so the fresh cookies are carried too.
+  const nextResponse = () => {
+    const headers = new Headers(request.headers);
+    headers.set('x-nonce', nonce);
+    const response = NextResponse.next({ request: { headers } });
+    response.headers.set('Content-Security-Policy', cspHeader);
+    return response;
+  };
+  const withCsp = <T extends NextResponse>(response: T): T => {
+    response.headers.set('Content-Security-Policy', cspHeader);
+    return response;
+  };
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
@@ -49,13 +116,15 @@ export async function updateSession(request: NextRequest) {
   // always has these variables set; this path only fires on a broken
   // deployment, where refusing traffic is the safe behaviour.
   if (!url || !anonKey) {
-    return new NextResponse(
-      'Service temporarily unavailable: authentication is not configured.',
-      { status: 503 }
+    return withCsp(
+      new NextResponse(
+        'Service temporarily unavailable: authentication is not configured.',
+        { status: 503 }
+      )
     );
   }
 
-  let supabaseResponse = NextResponse.next({ request });
+  let supabaseResponse = nextResponse();
 
   const supabase = createServerClient(url, anonKey, {
     cookies: {
@@ -66,7 +135,7 @@ export async function updateSession(request: NextRequest) {
         cookiesToSet.forEach(({ name, value, options }) =>
           request.cookies.set(name, value)
         );
-        supabaseResponse = NextResponse.next({ request });
+        supabaseResponse = nextResponse();
         cookiesToSet.forEach(({ name, value, options }) =>
           supabaseResponse.cookies.set(name, value, options)
         );
@@ -84,21 +153,43 @@ export async function updateSession(request: NextRequest) {
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     url.searchParams.set('redirect', pathname);
-    return NextResponse.redirect(url);
+    return withCsp(NextResponse.redirect(url));
+  }
+
+  // Disabled accounts (security fix, 11 Dec 2026): a profile with
+  // is_active = false has no access anywhere. Sign the session out and
+  // send them to the login page. Server actions refuse them too
+  // (getCaller). The profile is fetched once here and its role is reused
+  // by the admin/instructor guards below.
+  let profileRole: string | undefined;
+  if (user) {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role, is_active')
+      .eq('id', user.id)
+      .single();
+    if (profile?.is_active === false) {
+      await supabase.auth.signOut();
+      const url = request.nextUrl.clone();
+      url.pathname = '/login';
+      url.searchParams.set('disabled', '1');
+      const response = NextResponse.redirect(url);
+      // Carry over the cleared session cookies from sign-out.
+      for (const cookie of supabaseResponse.cookies.getAll()) {
+        response.cookies.set(cookie);
+      }
+      return withCsp(response);
+    }
+    profileRole = profile?.role;
   }
 
   if (user && (pathname.startsWith('/admin') || pathname.startsWith('/instructor'))) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    const role = profile?.role;
+    const role = profileRole;
 
     if (pathname.startsWith('/admin') && role !== 'admin' && role !== 'super_admin') {
       const url = request.nextUrl.clone();
       url.pathname = '/student/dashboard';
-      return NextResponse.redirect(url);
+      return withCsp(NextResponse.redirect(url));
     }
 
     if (
@@ -109,7 +200,7 @@ export async function updateSession(request: NextRequest) {
     ) {
       const url = request.nextUrl.clone();
       url.pathname = '/student/dashboard';
-      return NextResponse.redirect(url);
+      return withCsp(NextResponse.redirect(url));
     }
   }
 
@@ -147,7 +238,7 @@ export async function updateSession(request: NextRequest) {
       for (const cookie of supabaseResponse.cookies.getAll()) {
         notFoundResponse.cookies.set(cookie);
       }
-      return notFoundResponse;
+      return withCsp(notFoundResponse);
     }
   }
 

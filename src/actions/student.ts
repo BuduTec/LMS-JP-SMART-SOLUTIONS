@@ -2,6 +2,7 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 export async function markLessonComplete(lessonId: string, courseId: string) {
   const supabase = await createClient();
@@ -11,6 +12,35 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
 
   if (!user) {
     return { error: 'Authentication required' };
+  }
+
+  // Enrolment gate (security fix, 11 Dec 2026): progress may only be
+  // recorded for a current enrolment. The lesson page is gated, but this
+  // action is callable directly — without this check an expired (or
+  // never-enrolled) student could mark every lesson complete and satisfy
+  // the certificate lessons check. Staff are exempt, as in the video
+  // token route.
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .single();
+  const isStaff =
+    profile?.role === 'admin' ||
+    profile?.role === 'super_admin' ||
+    profile?.role === 'instructor';
+  if (!isStaff) {
+    const { data: enrolment } = await supabase
+      .from('enrolments')
+      .select('id')
+      .eq('student_id', user.id)
+      .eq('course_id', courseId)
+      .eq('is_active', true)
+      .or(notExpiredFilter())
+      .maybeSingle();
+    if (!enrolment) {
+      return { error: 'An active enrolment is required to complete lessons in this course.' };
+    }
   }
 
   // Upsert progress

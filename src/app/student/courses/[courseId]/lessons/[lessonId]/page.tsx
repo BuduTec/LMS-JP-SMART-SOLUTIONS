@@ -14,6 +14,7 @@ import {
 import { maskEmail } from '@/lib/utils';
 import { markLessonComplete } from '@/actions/student';
 import { VideoPlayer } from '@/components/VideoPlayer';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 interface LessonViewerPageProps {
   params: Promise<{
@@ -42,23 +43,42 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
   const resolvedCourseId = courseRow.id as string;
 
   // Enrolment is verified for EVERY course (audit H2): no seeded-course
-  // exemption. A student without an active enrolment goes back to the
-  // catalogue.
+  // exemption. A student without an active, unexpired enrolment goes back
+  // to the catalogue (security fix, 11 Dec 2026: expiry is enforced).
   const { data: enrolment } = await supabase
     .from('enrolments')
     .select('id')
     .eq('student_id', user.id)
     .eq('course_id', resolvedCourseId)
     .eq('is_active', true)
+    .or(notExpiredFilter())
     .single();
 
   if (!enrolment) redirect('/courses');
 
-  // Fetch current lesson
+  // Fetch current lesson. Explicit columns only: video_youtube_id (and
+  // the legacy video_cf_uid) must never be selected here — the video ID
+  // is delivered only through /api/video/token, and selecting '*' would
+  // load it into this page's data (security fix, 11 Dec 2026).
   const { data: lessonData } = await supabase
     .from('lessons')
     .select(`
-      *,
+      id,
+      module_id,
+      course_id,
+      title,
+      description,
+      type,
+      content,
+      duration_minutes,
+      video_provider,
+      video_status,
+      video_duration_seconds,
+      is_preview,
+      is_published,
+      sort_order,
+      created_at,
+      updated_at,
       resources:lesson_resources(*)
     `)
     .eq('id', lessonId)
