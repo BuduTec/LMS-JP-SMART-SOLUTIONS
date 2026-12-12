@@ -869,32 +869,44 @@ export type Database = {
       audit_logs: {
         Row: {
           action: string
+          actor_role: string | null
           created_at: string
           details: Json | null
           id: string
           ip_address: unknown
+          outcome: 'success' | 'failure' | 'denied'
+          request_id: string | null
           resource_id: string | null
           resource_type: string | null
+          user_agent: string | null
           user_id: string | null
         }
         Insert: {
           action: string
+          actor_role?: string | null
           created_at?: string
           details?: Json | null
           id?: string
           ip_address?: unknown
+          outcome?: 'success' | 'failure' | 'denied'
+          request_id?: string | null
           resource_id?: string | null
           resource_type?: string | null
+          user_agent?: string | null
           user_id?: string | null
         }
         Update: {
           action?: string
+          actor_role?: string | null
           created_at?: string
           details?: Json | null
           id?: string
           ip_address?: unknown
+          outcome?: 'success' | 'failure' | 'denied'
+          request_id?: string | null
           resource_id?: string | null
           resource_type?: string | null
+          user_agent?: string | null
           user_id?: string | null
         }
         Relationships: []

@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { requireRole } from '@/lib/roles';
 import { checkRateLimit } from '@/lib/rate-limit';
+import { writeAuditLog } from '@/lib/audit';
 import {
   resolveCoursePrice,
   isCourseCurrency,
@@ -271,7 +272,7 @@ export async function incrementDiscountCodeUse(discountCodeId: string): Promise<
 export type DiscountFormState = { error?: string; success?: string };
 
 export async function createDiscountCode(formData: FormData) {
-  await requireRole(['admin', 'super_admin']);
+  const caller = await requireRole(['admin', 'super_admin']);
 
   const code = normaliseCode(formData.get('code') as string);
   const discountType = (formData.get('discount_type') as string) as DiscountType;
@@ -326,7 +327,7 @@ export async function createDiscountCode(formData: FormData) {
 
   try {
     const supabase = await createClient();
-    const { error } = await supabase.from('discount_codes').insert({
+    const { data: created, error } = await supabase.from('discount_codes').insert({
       code,
       discount_type: discountType,
       value,
@@ -336,14 +337,23 @@ export async function createDiscountCode(formData: FormData) {
       valid_from: validFrom,
       valid_until: validUntil,
       is_active: true,
-    });
-    if (error) {
-      if (error.code === '23505') {
+    }).select('id').single();
+    if (error || !created) {
+      await writeAuditLog(caller.userId, 'discount.created', 'discount_code', undefined,
+        { code, discount_type: discountType, applies_to: appliesTo, reason: error?.code === '23505' ? 'duplicate_code' : error?.message || 'db_error' },
+        { outcome: 'failure', actorRole: caller.role });
+      if (error?.code === '23505') {
         return { error: `A discount code "${code}" already exists` };
       }
-      return { error: error.message || 'Could not create the discount code' };
+      return { error: error?.message || 'Could not create the discount code' };
     }
+    await writeAuditLog(caller.userId, 'discount.created', 'discount_code', created.id,
+      { code, discount_type: discountType, value, applies_to: appliesTo, course_id: appliesTo === 'course' ? courseId : null, max_uses: maxUses, valid_from: validFrom, valid_until: validUntil, is_active: true },
+      { outcome: 'success', actorRole: caller.role });
   } catch (err: any) {
+    await writeAuditLog(caller.userId, 'discount.created', 'discount_code', undefined,
+      { code, discount_type: discountType, reason: err?.message || 'unexpected_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: err?.message || 'Could not create the discount code' };
   }
 
@@ -376,37 +386,70 @@ export async function createDiscountCodeAction(
 }
 
 export async function toggleDiscountCode(id: string, isActive: boolean) {
+  let caller: Awaited<ReturnType<typeof requireRole>>;
   try {
-    await requireRole(['admin', 'super_admin']);
+    caller = await requireRole(['admin', 'super_admin']);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Permission denied' };
   }
 
   const supabase = await createClient();
-  const { error } = await supabase
+  const { data: beforeCode } = await supabase
+    .from('discount_codes').select('is_active').eq('id', id).maybeSingle();
+  const { data: updatedCode, error } = await supabase
     .from('discount_codes')
     .update({ is_active: isActive, updated_at: new Date().toISOString() })
-    .eq('id', id);
+    .eq('id', id)
+    .select('id')
+    .maybeSingle();
   if (error) {
+    await writeAuditLog(caller.userId, 'discount.toggled', 'discount_code', id,
+      { target_is_active: isActive, reason: error.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error.message || 'Could not update the discount code' };
   }
+  if (!updatedCode) {
+    await writeAuditLog(caller.userId, 'discount.toggled', 'discount_code', id,
+      { target_is_active: isActive, reason: 'discount_not_found' },
+      { outcome: 'failure', actorRole: caller.role });
+    return { error: 'Discount code not found' };
+  }
+  await writeAuditLog(caller.userId, 'discount.toggled', 'discount_code', id,
+    { changes: { is_active: { before: beforeCode?.is_active ?? null, after: isActive } } },
+    { outcome: 'success', actorRole: caller.role });
   revalidatePath('/admin/discounts');
   revalidatePath('/admin/dashboard');
   return { success: isActive ? 'Discount code activated.' : 'Discount code deactivated.' };
 }
 
 export async function deleteDiscountCode(id: string) {
+  let caller: Awaited<ReturnType<typeof requireRole>>;
   try {
-    await requireRole(['admin', 'super_admin']);
+    caller = await requireRole(['admin', 'super_admin']);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Permission denied' };
   }
 
   const supabase = await createClient();
-  const { error } = await supabase.from('discount_codes').delete().eq('id', id);
+  const { data: beforeCode } = await supabase
+    .from('discount_codes').select('code, discount_type, value').eq('id', id).maybeSingle();
+  const { data: deletedCode, error } = await supabase
+    .from('discount_codes').delete().eq('id', id).select('id').maybeSingle();
   if (error) {
+    await writeAuditLog(caller.userId, 'discount.deleted', 'discount_code', id,
+      { reason: error.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error.message || 'Could not delete the discount code' };
   }
+  if (!deletedCode) {
+    await writeAuditLog(caller.userId, 'discount.deleted', 'discount_code', id,
+      { reason: 'discount_not_found' },
+      { outcome: 'failure', actorRole: caller.role });
+    return { error: 'Discount code not found' };
+  }
+  await writeAuditLog(caller.userId, 'discount.deleted', 'discount_code', id,
+    { code: beforeCode?.code ?? null, discount_type: beforeCode?.discount_type ?? null, value: beforeCode?.value ?? null },
+    { outcome: 'success', actorRole: caller.role });
   revalidatePath('/admin/discounts');
   revalidatePath('/admin/dashboard');
   return { success: 'Discount code deleted.' };
