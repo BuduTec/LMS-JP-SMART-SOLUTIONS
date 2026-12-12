@@ -6,6 +6,21 @@ import type { Json } from '@/types/database';
  * Fixed taxonomy of administrative & operational audit events (Batch 8).
  */
 export const AUDIT_EVENT_ACTIONS = [
+  'auth.login',
+  'auth.logout',
+  'auth.signup',
+  'auth.password_reset_requested',
+  'auth.password_updated',
+  'auth.oauth_callback',
+  'auth.email_confirmed',
+  'auth.mfa_enrolled',
+  'auth.mfa_verified',
+  'auth.mfa_failed',
+  'auth.mfa_unenrolled',
+  'auth.step_up_verified',
+  'auth.session_revoked',
+  'security.alert',
+  'data.exported',
   'create_course',
   'course.updated',
   'course.published',

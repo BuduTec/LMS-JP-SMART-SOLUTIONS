@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useActionState } from 'react';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import Link from 'next/link';
 import { signUp, signInWithGoogle } from '@/actions/auth';
 import { Button } from '@/components/ui/button';
@@ -142,7 +143,8 @@ export default function RegisterPage() {
             </label>
           </div>
 
-          <Button
+          <TurnstileWidget />
+<Button
             type="submit"
             disabled={isPending}
             className="w-full mt-2 btn-primary py-3 text-sm font-bold flex items-center justify-center gap-2"

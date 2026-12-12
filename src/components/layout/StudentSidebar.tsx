@@ -16,7 +16,7 @@ import {
   Megaphone,
   MessagesSquare,
 } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
+import { signOut } from '@/actions/auth';
 import { BrandLogo } from '@/components/BrandLogo';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
@@ -31,15 +31,8 @@ interface StudentSidebarProps {
 export function StudentSidebar({ certificatesEnabled = false, communitiesEnabled = false, announcementsEnabled = true, showAdminLink = false }: StudentSidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = createClient();
   const [open, setOpen] = useState(false);
 
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    toast.success('Signed out successfully');
-    router.push('/login');
-    router.refresh();
-  };
 
   const closeDrawer = () => setOpen(false);
 
@@ -136,13 +129,13 @@ export function StudentSidebar({ certificatesEnabled = false, communitiesEnabled
               <span>Switch to Admin Console</span>
             </Link>
           )}
-          <button
-            onClick={handleSignOut}
+          <form action={signOut}><button
+            type="submit"
             className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-red-600 transition-colors hover:bg-red-50"
           >
             <LogOut className="h-4 w-4 text-red-500" />
             <span>Sign Out</span>
-          </button>
+          </button></form>
         </div>
       </aside>
     </>

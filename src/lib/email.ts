@@ -14,7 +14,8 @@ export type EmailTemplateName =
   | 'assessment_result'
   | 'certificate_issued'
   | 'admin_manual_enrolment'
-  | 'admin_payment_notification';
+  | 'admin_payment_notification'
+  | 'security_alert';
 
 export type SendEmailResult =
   | { success: true; id: string | null; deduplicated?: boolean }
@@ -659,4 +660,9 @@ export async function sendAdminPaymentNotificationEmail(
       replyTo: validStudentEmail || SITE_CONFIG.contact.supportEmail,
     },
   });
+}
+
+export async function sendSecurityAlertEmail(params:{title:string;detail:string}, options?:EmailDeliveryOptions):Promise<SendEmailResult>{
+  const content=`<h2>Security Alert: ${escapeHtml(params.title)}</h2><p>${escapeHtml(params.detail)}</p><p>Timestamp: ${escapeHtml(formatAdminTimestamp())}</p><p>Review Audit Logs in the Academy admin console. Do not reply with passwords or codes.</p>`;
+  return deliverTrackedEmail({template:'security_alert',to:process.env.SECURITY_ALERT_EMAIL||ADMIN_NOTIFICATION_EMAIL,subject:`[Security] ${cleanSubject(params.title)}`,html:getEmailTemplate(content),options});
 }
