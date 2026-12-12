@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/server';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 /**
  * In-app notification helper (Academy 2.0 Phase 3).
@@ -166,7 +167,8 @@ export async function getEnrolledStudentIds(courseId: string): Promise<string[]>
       .from('enrolments')
       .select('student_id')
       .eq('course_id', courseId)
-      .eq('is_active', true);
+      .eq('is_active', true)
+      .or(notExpiredFilter());
     return [...new Set((data || []).map((r: { student_id: string }) => r.student_id))];
   } catch (err) {
     console.error('Failed to resolve enrolled students:', err);
@@ -189,7 +191,8 @@ export async function getEligibleStudentIds(): Promise<string[]> {
     const { data } = await adminSupabase
       .from('enrolments')
       .select('student_id')
-      .eq('is_active', true);
+      .eq('is_active', true)
+      .or(notExpiredFilter());
     const ids = [...new Set((data || []).map((r: { student_id: string }) => r.student_id))];
     if (ids.length === 0) return [];
     // Suspended accounts are excluded (profiles.is_active = false).
