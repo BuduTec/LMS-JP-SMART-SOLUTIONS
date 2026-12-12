@@ -181,14 +181,14 @@ export async function sendEmail({
 
 function isMissingTableOrConfigError(error: { code?: string; message?: string } | null): boolean {
   if (!error) return false;
-  if (
+  // Only genuine missing-table / not-configured codes. The old fallback
+  // (any message mentioning 'email_deliveries') masked real failures —
+  // e.g. RLS denial 42501 — as "table unavailable" (12 Dec 2026).
+  return (
     error.code === '42P01' ||
     error.code === 'PGRST205' ||
     error.code === 'SUPABASE_NOT_CONFIGURED'
-  ) {
-    return true;
-  }
-  return Boolean(error.message && error.message.includes('email_deliveries'));
+  );
 }
 
 async function deliverTrackedEmail(params: {
@@ -289,7 +289,7 @@ async function deliverTrackedEmail(params: {
       );
     } else if (insertError) {
       console.warn(
-        `[email] Could not record email_deliveries row (${insertError.message}); proceeding with send`
+        `[email] Could not record email_deliveries row (code=${insertError.code ?? 'unknown'}: ${insertError.message}); proceeding with send`
       );
     }
   } catch (err) {

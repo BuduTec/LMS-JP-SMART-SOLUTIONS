@@ -49,8 +49,23 @@ export async function createClient() {
   });
 }
 
+/**
+ * Privileged server-only client (Batch 8 root-cause fix, 12 Dec 2026).
+ *
+ * MUST NOT use createServerClient with the request cookies: the SSR client
+ * attaches the signed-in user's session as the Authorization header, so
+ * PostgREST evaluates RLS as that authenticated user instead of the
+ * service_role/secret key. That is why audit_logs inserts passed (admin
+ * FOR ALL policy) while email_deliveries inserts were denied (admin
+ * SELECT-only policy) even with a valid sb_secret key.
+ *
+ * Plain supabase-js client, no cookies, no session persistence/refresh:
+ * every request carries only the secret key and bypasses RLS as intended.
+ * Callers must do their own authorisation checks before using it — audited
+ * 12 Dec 2026: no caller depends on this client carrying a user session
+ * (all .auth.* calls use the regular cookie client).
+ */
 export async function createAdminClient() {
-  const cookieStore = await cookies();
   const { url } = getSupabaseConfig();
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!serviceRoleKey) {
@@ -59,16 +74,11 @@ export async function createAdminClient() {
     );
   }
 
-  return createServerClient(url, serviceRoleKey, {
-    cookies: {
-      getAll() {
-        return cookieStore.getAll();
-      },
-      setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
-        try {
-          cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
-        } catch {}
-      },
+  return createSupabaseClient(url, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
     },
   });
 }
