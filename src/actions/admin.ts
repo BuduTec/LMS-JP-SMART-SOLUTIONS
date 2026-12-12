@@ -6,7 +6,7 @@ import { redirect } from 'next/navigation';
 import { generateSlug } from '@/lib/utils';
 import { requireRole, requireCourseAccess } from '@/lib/roles';
 import { writeAuditLog } from '@/lib/audit';
-import { sendEnrolmentEmail } from '@/lib/email';
+import { sendAdminManualEnrolmentEmail, sendEnrolmentEmail } from '@/lib/email';
 
 /**
  * Admin actions (Academy 2.0 Phase 1).
@@ -570,22 +570,47 @@ export async function createManualEnrolment(
     if (!reactivatedRow) {
       return { error: `${studentName} is already enrolled in "${course.title}".` };
     }
+    const reactivatedAtIso = new Date().toISOString();
+    const emailTasks: Promise<unknown>[] = [
+      sendAdminManualEnrolmentEmail(
+        {
+          studentName,
+          studentEmail: student.email,
+          courseTitle: course.title,
+          enrolmentType: 'Manual Reactivation',
+          timestampIso: reactivatedAtIso,
+        },
+        {
+          userId: studentId,
+          eventKey: `admin:enrolment:manual:${existing.id}:reactivated:${reactivatedAtIso}`,
+        }
+      ).then((res) => {
+        if (!res.success) {
+          console.error('[admin] Failed to send admin reactivation email:', res.error);
+        }
+      }),
+    ];
     if (student.email) {
-      const emailRes = await sendEnrolmentEmail(student.email, studentName, course.title, {
-        userId: studentId,
-        courseId,
-        eventKey: `enrolment:manual:${existing.id}:reactivated:${new Date().toISOString()}`,
-      });
-      if (!emailRes.success) {
-        console.error('[admin] Failed to send reactivation enrolment email:', emailRes.error);
-      }
+      emailTasks.push(
+        sendEnrolmentEmail(student.email, studentName, course.title, {
+          userId: studentId,
+          courseId,
+          eventKey: `enrolment:manual:${existing.id}:reactivated:${reactivatedAtIso}`,
+        }).then((emailRes) => {
+          if (!emailRes.success) {
+            console.error('[admin] Failed to send reactivation enrolment email:', emailRes.error);
+          }
+        })
+      );
     }
+    await Promise.all(emailTasks);
     revalidatePath('/admin/enrolments');
     revalidatePath('/admin/students');
     revalidatePath('/admin/dashboard');
     return { success: `Reactivated ${studentName}'s enrolment in "${course.title}".` };
   }
 
+  const enrolledAtIso = new Date().toISOString();
   const { data: insertedEnrolment, error } = await supabase
     .from('enrolments')
     .insert({
@@ -594,9 +619,9 @@ export async function createManualEnrolment(
       enrolled_by: user?.id,
       notes: notes || 'Manual administrative enrolment',
       is_active: true,
-      enrolled_at: new Date().toISOString(),
+      enrolled_at: enrolledAtIso,
     })
-    .select('id')
+    .select('id, enrolled_at')
     .single();
 
   if (error || !insertedEnrolment) {
@@ -608,16 +633,39 @@ export async function createManualEnrolment(
     return { error: error?.message || 'Could not create the enrolment' };
   }
 
+  const emailTasks: Promise<unknown>[] = [
+    sendAdminManualEnrolmentEmail(
+      {
+        studentName,
+        studentEmail: student.email,
+        courseTitle: course.title,
+        enrolmentType: 'New Manual Enrolment',
+        timestampIso: insertedEnrolment.enrolled_at || enrolledAtIso,
+      },
+      {
+        userId: studentId,
+        eventKey: `admin:enrolment:manual:${insertedEnrolment.id}`,
+      }
+    ).then((res) => {
+      if (!res.success) {
+        console.error('[admin] Failed to send admin manual enrolment email:', res.error);
+      }
+    }),
+  ];
   if (student.email) {
-    const emailRes = await sendEnrolmentEmail(student.email, studentName, course.title, {
-      userId: studentId,
-      courseId,
-      eventKey: `enrolment:manual:${insertedEnrolment.id}`,
-    });
-    if (!emailRes.success) {
-      console.error('[admin] Failed to send manual enrolment email:', emailRes.error);
-    }
+    emailTasks.push(
+      sendEnrolmentEmail(student.email, studentName, course.title, {
+        userId: studentId,
+        courseId,
+        eventKey: `enrolment:manual:${insertedEnrolment.id}`,
+      }).then((emailRes) => {
+        if (!emailRes.success) {
+          console.error('[admin] Failed to send manual enrolment email:', emailRes.error);
+        }
+      })
+    );
   }
+  await Promise.all(emailTasks);
 
   revalidatePath('/admin/enrolments');
   revalidatePath('/admin/students');
