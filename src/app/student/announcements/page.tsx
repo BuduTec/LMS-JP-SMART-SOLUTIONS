@@ -35,20 +35,20 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
     .from('announcements')
     .select(
       `
-      id, title, body, course_id, is_global, is_pinned, is_archived, published_at, created_at, updated_at,
-      course:courses(title)
+      id, title, body, course_id, is_global, is_pinned, is_archived, published_at, created_at, updated_at
     `,
       { count: 'exact' }
     )
     .not('published_at', 'is', null)
     .lte('published_at', now);
   if (!showArchivedFlag) query = query.eq('is_archived', false);
-  const { data: announcementsData, count } = await query
+  const { data: announcementsData, count, error: announcementsError } = await query
     .order('is_pinned', { ascending: false })
     .order('published_at', { ascending: false })
     .order('id', { ascending: true })
     .range(from, from + PAGE_SIZE - 1);
 
+  if (announcementsError) console.error('Student announcements query failed', announcementsError);
   const announcements = announcementsData || [];
   const totalCount = count ?? announcements.length;
 
@@ -149,7 +149,7 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold shrink-0">
-                        <BookOpen className="h-3 w-3" /> {a.course?.title || 'Course'}
+                        <BookOpen className="h-3 w-3" /> Course
                       </span>
                     )}
                   </span>
