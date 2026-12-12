@@ -17,9 +17,11 @@ export async function checkEligibility(studentId: string, courseId: string) {
     .eq('course_id', courseId)
     .eq('is_published', true);
 
+  // lesson_progress has no `id` column (PK is student_id+lesson_id per
+  // src/types/database.ts) — selecting it errored and read as 0 done.
   const { data: completedProgress } = await supabase
     .from('lesson_progress')
-    .select('id')
+    .select('lesson_id')
     .eq('student_id', studentId)
     .eq('course_id', courseId)
     .eq('completed', true);

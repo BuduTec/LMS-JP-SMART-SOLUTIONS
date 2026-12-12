@@ -28,6 +28,9 @@ export default async function AssessmentResultsPage({
 
   if (!user) redirect('/login');
 
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!UUID_RE.test(assessmentId) || (attemptId && !UUID_RE.test(attemptId))) notFound();
+
   if (!attemptId) redirect(`/student/assessments/${assessmentId}`);
 
   // Fetch attempt details — the attempt must belong to the caller
@@ -52,6 +55,7 @@ export default async function AssessmentResultsPage({
       )
     `)
     .eq('id', attemptId)
+    .eq('assessment_id', assessmentId)
     .eq('student_id', user.id)
     .single();
 

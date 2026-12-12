@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { startAttempt, submitAssessment, getAssessmentForTaking } from '@/actions/assessment';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
@@ -21,23 +21,17 @@ export default function TakeAssessmentPage() {
   const [submitting, setSubmitting] = useState(false);
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
 
+  // Latest answers/submitting for the timer auto-submit (avoids stale
+  // closures submitting an empty answer set at zero).
+  const answersRef = useRef(selectedAnswers);
+  answersRef.current = selectedAnswers;
+  const submittingRef = useRef(false);
+
   useEffect(() => {
     async function initQuiz() {
       try {
-        const attemptRes = await startAttempt(assessmentId);
-        if (attemptRes.error || !attemptRes.attemptId) {
-          toast.error(attemptRes.error || 'Failed to start quiz attempt');
-          router.push('/student/assessments');
-          return;
-        }
-
-        setAttemptId(attemptRes.attemptId);
-
-        // Fetch questions via the server action, which reads them through
-        // get_assessment_questions() — options WITHOUT is_correct (H4
-        // step 1). The old /api/assessments/[id] fetch pointed at a
-        // route that does not exist, and a direct table read would leak
-        // is_correct through the options_enrolled_read policy.
+        // Load the assessment FIRST (Batch 4): starting an attempt for
+        // an assessment that then fails to load burned an attempt.
         const quizRes = await getAssessmentForTaking(assessmentId);
         if ('error' in quizRes) {
           toast.error(quizRes.error || 'Failed to load assessment questions');
@@ -45,7 +39,20 @@ export default function TakeAssessmentPage() {
           return;
         }
         setAssessment({ title: quizRes.assessment.title, time_limit_minutes: quizRes.assessment.time_limit_minutes, questions: quizRes.questions });
-        if (quizRes.assessment.time_limit_minutes) {
+
+        const attemptRes = await startAttempt(assessmentId);
+        if (attemptRes.error || !attemptRes.attemptId) {
+          toast.error(attemptRes.error || 'Failed to start quiz attempt');
+          router.push('/student/assessments');
+          return;
+        }
+        setAttemptId(attemptRes.attemptId);
+
+        // Timer runs to the SERVER deadline (started_at + limit), so a
+        // resumed attempt shows its true remaining time, not a reset.
+        if (attemptRes.deadline) {
+          setTimeLeft(Math.max(0, Math.floor((new Date(attemptRes.deadline).getTime() - Date.now()) / 1000)));
+        } else if (quizRes.assessment.time_limit_minutes) {
           setTimeLeft(quizRes.assessment.time_limit_minutes * 60);
         }
       } catch (err: any) {
@@ -58,23 +65,39 @@ export default function TakeAssessmentPage() {
     initQuiz();
   }, [assessmentId, router]);
 
-  // Timer countdown
+  const handleSubmitAnswers = useCallback(async () => {
+    if (!attemptId || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await submitAssessment(attemptId, assessmentId, answersRef.current);
+      if (res.success) {
+        toast.success('Assessment submitted successfully!');
+        router.push(`/student/assessments/${assessmentId}/results?attemptId=${attemptId}`);
+      } else {
+        toast.error(res.error || 'Submission failed. Please try again.');
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+    } catch {
+      toast.error('An error occurred during submission');
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  }, [attemptId, assessmentId, router]);
+
+  // Timer countdown — auto-submit once at zero with latest answers.
   useEffect(() => {
-    if (timeLeft === null || timeLeft <= 0) return;
-
+    if (timeLeft === null) return;
+    if (timeLeft <= 0) {
+      void handleSubmitAnswers();
+      return;
+    }
     const timer = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev !== null && prev <= 1) {
-          clearInterval(timer);
-          handleSubmitAnswers();
-          return 0;
-        }
-        return prev !== null ? prev - 1 : null;
-      });
+      setTimeLeft((prev) => (prev !== null && prev > 0 ? prev - 1 : prev));
     }, 1000);
-
     return () => clearInterval(timer);
-  }, [timeLeft]);
+  }, [timeLeft, handleSubmitAnswers]);
 
   const handleOptionSelect = (questionId: string, optionId: string, isMultiple: boolean) => {
     setSelectedAnswers((prev) => {
@@ -87,24 +110,6 @@ export default function TakeAssessmentPage() {
       }
       return { ...prev, [questionId]: [optionId] };
     });
-  };
-
-  const handleSubmitAnswers = async () => {
-    if (!attemptId) return;
-    setSubmitting(true);
-    try {
-      const res = await submitAssessment(attemptId, assessmentId, selectedAnswers);
-      if (res.success) {
-        toast.success('Assessment submitted successfully!');
-        router.push(`/student/assessments/${assessmentId}/results?attemptId=${attemptId}`);
-      } else {
-        toast.error('Submission failed. Please try again.');
-        setSubmitting(false);
-      }
-    } catch {
-      toast.error('An error occurred during submission');
-      setSubmitting(false);
-    }
   };
 
   if (loading) {
@@ -226,7 +231,7 @@ export default function TakeAssessmentPage() {
               <Button
                 type="button"
                 disabled={submitting}
-                onClick={handleSubmitAnswers}
+                onClick={() => void handleSubmitAnswers()}
                 className="btn-cyan text-xs py-2 px-6 font-bold flex items-center gap-1.5"
               >
                 <span>{submitting ? 'Submitting...' : 'Submit Assessment'}</span>
