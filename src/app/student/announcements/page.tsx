@@ -36,19 +36,17 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
     .from('announcements')
     .select(
       `
-      id, title, body, course_id, is_global, is_pinned, is_archived, published_at, created_at, updated_at
+      id, title, body, course_id, is_global, published_at, created_at
     `,
       { count: 'exact' }
     )
     .not('published_at', 'is', null)
     .lte('published_at', now);
-  if (!showArchivedFlag) query = query.eq('is_archived', false);
   if (!eligibility?.isStaff) {
     const courseIds = eligibility?.enrolledCourseIds ?? [];
     query = courseIds.length ? query.or(`is_global.eq.true,course_id.in.(${courseIds.join(',')})`) : query.eq('is_global', true);
   }
   const { data: announcementsData, count, error: announcementsError } = await query
-    .order('is_pinned', { ascending: false })
     .order('published_at', { ascending: false })
     .order('id', { ascending: true })
     .range(from, from + PAGE_SIZE - 1);
