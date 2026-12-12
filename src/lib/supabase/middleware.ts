@@ -1,6 +1,8 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { isStaffEntryPathname } from '@/lib/staff-entry';
+import { APP_SESSION_COOKIE, mfaRequiredForRole, sessionLimits, signPayload, verifyPayload, type AppSessionPayload } from '@/lib/security';
+import { isAppSessionRevoked } from '@/lib/app-sessions';
 
 // Prefixes for route groups that require a session.
 // Any unauthenticated request here is redirected to the login page.
@@ -10,6 +12,8 @@ const PROTECTED_PREFIXES = [
   '/student',
   '/checkout',
   '/assessment',
+  '/mfa',
+  '/account',
 ];
 
 const MAINTENANCE_BYPASS_PATHS = [
@@ -73,12 +77,12 @@ const MAINTENANCE_CACHE_TTL_MS = 30_000;
 function buildContentSecurityPolicy(nonce: string): string {
   const directives = [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' https://js.paystack.co`,
+    `script-src 'self' 'nonce-${nonce}' https://js.paystack.co https://challenges.cloudflare.com`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    "connect-src 'self' https://wloxgtyqwktyksgqiitu.supabase.co https://api.paystack.co",
-    "frame-src 'self' https://www.youtube-nocookie.com https://checkout.paystack.com",
+    "connect-src 'self' https://wloxgtyqwktyksgqiitu.supabase.co https://api.paystack.co https://challenges.cloudflare.com",
+    "frame-src 'self' https://www.youtube-nocookie.com https://checkout.paystack.com https://challenges.cloudflare.com",
     "media-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
@@ -145,6 +149,7 @@ export async function updateSession(request: NextRequest) {
           supabaseResponse.cookies.set(name, value, {
             ...options,
             sameSite: 'lax',
+            httpOnly: true,
             secure: process.env.NODE_ENV === 'production' ? true : options.secure,
           })
         );
@@ -190,6 +195,37 @@ export async function updateSession(request: NextRequest) {
       return withCsp(response);
     }
     profileRole = profile?.role;
+  }
+
+  // Batch 9B: app-session idle/absolute/revocation + staff MFA (AAL2) gate.
+  if (user && (PROTECTED_PREFIXES.some((p) => pathname.startsWith(p)) || pathname.startsWith('/admin') || pathname.startsWith('/instructor'))) {
+    const appSession = await verifyPayload<AppSessionPayload>(request.cookies.get(APP_SESSION_COOKIE)?.value);
+    if (appSession && appSession.uid === user.id) {
+      const now = Date.now();
+      const limits = sessionLimits(profileRole || appSession.role, appSession.remember);
+      const expired = now - appSession.last > limits.idleMs || now - appSession.iat > limits.absoluteMs;
+      const revoked = !expired && (pathname.startsWith('/admin') || pathname.startsWith('/instructor') || pathname.startsWith('/account')) ? await isAppSessionRevoked(appSession.sid) : false;
+      if (expired || revoked) {
+        await supabase.auth.signOut();
+        const url = request.nextUrl.clone(); url.pathname = '/login'; url.searchParams.set('timeout', '1');
+        const response = NextResponse.redirect(url);
+        for (const cookie of supabaseResponse.cookies.getAll()) response.cookies.set(cookie);
+        response.cookies.set(APP_SESSION_COOKIE, '', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', maxAge: 0 });
+        return withCsp(response);
+      }
+      if (now - appSession.last > 5 * 60_000) {
+        supabaseResponse.cookies.set(APP_SESSION_COOKIE, await signPayload({ ...appSession, last: now }), { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', ...(appSession.remember ? { maxAge: Math.floor(limits.absoluteMs / 1000) } : {}) });
+      }
+    }
+    if ((pathname.startsWith('/admin') || pathname.startsWith('/instructor')) && mfaRequiredForRole(profileRole)) {
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aal?.currentLevel !== 'aal2') {
+        const url = request.nextUrl.clone(); url.pathname = '/mfa'; url.searchParams.set('next', pathname);
+        const response = NextResponse.redirect(url);
+        for (const cookie of supabaseResponse.cookies.getAll()) response.cookies.set(cookie);
+        return withCsp(response);
+      }
+    }
   }
 
   // Maintenance mode (Batch 5, F): when platform_settings.maintenance_mode is

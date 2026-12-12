@@ -11,21 +11,14 @@ import {
   Settings,
   LogOut,
 } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
+import { signOut } from '@/actions/auth';
 import { BrandLogo } from '@/components/BrandLogo';
 import toast from 'react-hot-toast';
 
 export function InstructorSidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = createClient();
 
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    toast.success('Signed out successfully');
-    router.push('/login');
-    router.refresh();
-  };
 
   const navItems = [
     { name: 'Dashboard', href: '/instructor/dashboard', icon: LayoutDashboard },
@@ -71,13 +64,13 @@ export function InstructorSidebar() {
 
       {/* Footer / Sign Out */}
       <div className="p-4 border-t border-[#E1EBF5]">
-        <button
-          onClick={handleSignOut}
+        <form action={signOut}><button
+          type="submit"
           className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-red-600 hover:bg-red-50 transition-colors"
         >
           <LogOut className="h-4 w-4 text-red-500" />
           <span>Sign Out</span>
-        </button>
+        </button></form>
       </div>
     </aside>
   );

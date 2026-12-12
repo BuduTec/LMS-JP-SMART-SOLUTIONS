@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation';
 import { requireRole } from '@/lib/roles';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { writeAuditLog } from '@/lib/audit';
+import { requireStepUp } from '@/lib/security';
 import {
   resolveCoursePrice,
   isCourseCurrency,
@@ -426,6 +427,7 @@ export async function deleteDiscountCode(id: string) {
   let caller: Awaited<ReturnType<typeof requireRole>>;
   try {
     caller = await requireRole(['admin', 'super_admin']);
+    await requireStepUp(caller.userId);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Permission denied' };
   }

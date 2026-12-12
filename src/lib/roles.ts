@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server';
+import { mfaRequiredForRole } from '@/lib/security';
 
 /** Roles that may perform privileged admin/instructor work. */
 export type PrivilegedRole = 'admin' | 'super_admin' | 'instructor';
@@ -7,6 +8,7 @@ export type Caller = {
   userId: string;
   email: string | undefined;
   role: string;
+  aal: string;
 };
 
 /**
@@ -31,7 +33,8 @@ export async function getCaller(): Promise<Caller | null> {
   // is_active = false has no access anywhere, whatever its role. Every
   // server action that resolves its caller through here refuses them.
   if (profile.is_active === false) return null;
-  return { userId: user.id, email: user.email, role: profile.role as string };
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  return { userId: user.id, email: user.email, role: profile.role as string, aal: aal?.currentLevel || 'aal1' };
 }
 
 /**
@@ -42,6 +45,9 @@ export async function requireRole(allowed: PrivilegedRole[]): Promise<Caller> {
   const caller = await getCaller();
   if (!caller || !(allowed as string[]).includes(caller.role)) {
     throw new Error('You do not have permission to perform this action.');
+  }
+  if (mfaRequiredForRole(caller.role) && caller.aal !== 'aal2') {
+    throw new Error('MFA verification required. Open /mfa and verify, then retry.');
   }
   return caller;
 }

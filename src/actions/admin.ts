@@ -7,6 +7,8 @@ import { generateSlug } from '@/lib/utils';
 import { requireRole, requireCourseAccess } from '@/lib/roles';
 import { isKnownAuditAction, writeAuditLog } from '@/lib/audit';
 import { sendAdminManualEnrolmentEmail, sendEnrolmentEmail } from '@/lib/email';
+import { requireStepUp } from '@/lib/security';
+import { securityAlert } from '@/lib/security-alerts';
 
 /**
  * Admin actions (Academy 2.0 Phase 1).
@@ -501,6 +503,7 @@ export async function publishCourse(courseId: string, publish: boolean) {
 
 export async function deleteCourse(courseId: string) {
   const caller = await requireRole(['admin', 'super_admin']);
+  await requireStepUp(caller.userId);
 
   const supabase = await createClient();
   const { data: beforeCourse } = await supabase
@@ -785,6 +788,7 @@ export async function deactivateStudent(studentId: string, isActive: boolean) {
   let caller: Awaited<ReturnType<typeof requireRole>>;
   try {
     caller = await requireRole(['admin', 'super_admin']);
+    await requireStepUp(caller.userId);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Permission denied' };
   }
@@ -815,6 +819,7 @@ export async function deactivateStudent(studentId: string, isActive: boolean) {
     { changes: { is_active: { before: beforeProfile?.is_active ?? null, after: isActive } } },
     { outcome: 'success', actorRole: caller.role });
 
+  await securityAlert(isActive ? 'user-reactivated' : 'user-deactivated', isActive ? 'Account reactivated' : 'Account deactivated', `An admin ${isActive ? 'reactivated' : 'deactivated'} a user account.`, caller.userId, caller.role);
   revalidatePath('/admin/students');
   revalidatePath('/admin/dashboard');
   return { success: isActive ? 'Student reactivated.' : 'Student deactivated.' };
@@ -835,6 +840,7 @@ export async function revokeEnrolment(
   formData: FormData
 ): Promise<FormActionState> {
   const caller = await requireRole(['admin', 'super_admin']);
+  try { await requireStepUp(caller.userId); } catch (e) { return { error: e instanceof Error ? e.message : 'Step-up required' }; }
   const enrolmentId = (formData.get('enrolmentId') as string)?.trim();
   const reason = (formData.get('reason') as string)?.trim() || 'Revoked by admin';
   if (!enrolmentId) {
@@ -924,6 +930,7 @@ export async function updatePlatformSettings(
   data: Record<string, unknown>
 ): Promise<FormActionState> {
   const caller = await requireRole(['super_admin']);
+  try { await requireStepUp(caller.userId); } catch (e) { return { error: e instanceof Error ? e.message : 'Step-up required' }; }
 
   const TEXT_SETTINGS_KEYS = new Set([
     'academy_name',

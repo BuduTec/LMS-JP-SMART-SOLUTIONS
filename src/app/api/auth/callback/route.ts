@@ -3,6 +3,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
 import { sendWelcomeEmail } from '@/lib/email';
 import { normalizeIpAddress, writeAuditLog } from '@/lib/audit';
+import { APP_SESSION_COOKIE, mfaRequiredForRole, sessionLimits, sha256Hex, signPayload } from '@/lib/security';
 
 export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
@@ -119,9 +120,19 @@ export async function GET(request: NextRequest) {
       await writeAuditLog(auditUserId, 'auth.oauth_callback', 'auth', auditUserId ?? undefined,
         { method: 'oauth', target: landing },
         { outcome: 'success', actorRole: auditRole, ip: clientIp });
+      if (auditUserId && mfaRequiredForRole(auditRole)) {
+        const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+        if (aal?.currentLevel !== 'aal2') landing = `/mfa?next=${encodeURIComponent(landing)}`;
+      }
       const response = NextResponse.redirect(new URL(landing, requestUrl.origin));
+      if (auditUserId) {
+        const now = Date.now(); const role = auditRole || 'student';
+        const payload = { sid: crypto.randomUUID(), uid: auditUserId, iat: now, last: now, remember: false, role };
+        response.cookies.set(APP_SESSION_COOKIE, await signPayload(payload), { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/' });
+        try { const admin = await createAdminClient(); await admin.from('app_sessions' as never).insert({ id_hash: await sha256Hex(payload.sid), user_id: auditUserId, role, remember_me: false, ip_address: clientIp, user_agent: request.headers.get('user-agent')?.slice(0,500), expires_at: new Date(now + sessionLimits(role,false).absoluteMs).toISOString(), last_seen_at: new Date(now).toISOString() } as never); } catch {}
+      }
       cookiesToSetOnResponse.forEach(({ name, value, options }) =>
-        response.cookies.set(name, value, { ...options, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' ? true : options?.secure })
+        response.cookies.set(name, value, { ...options, sameSite: 'lax', httpOnly: true, secure: process.env.NODE_ENV === 'production' ? true : options?.secure })
       );
       return response;
     }

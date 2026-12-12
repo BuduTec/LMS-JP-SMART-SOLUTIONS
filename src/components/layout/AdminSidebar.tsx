@@ -22,22 +22,15 @@ import {
   MessagesSquare,
   Bell,
 } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
+import { signOut } from '@/actions/auth';
 import { BrandLogo } from '@/components/BrandLogo';
 import toast from 'react-hot-toast';
 
 export function AdminSidebar({ role }: { role?: string }) {
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = createClient();
   const [open, setOpen] = useState(false);
 
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    toast.success('Signed out successfully');
-    router.push('/login');
-    router.refresh();
-  };
 
   const closeDrawer = () => setOpen(false);
   const isSuperAdmin = role === 'super_admin';
@@ -156,13 +149,13 @@ export function AdminSidebar({ role }: { role?: string }) {
 
         {/* Sign Out */}
         <div className="border-t border-slate-800 p-4">
-          <button
-            onClick={handleSignOut}
+          <form action={signOut}><button
+            type="submit"
             className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-rose-400 transition-colors hover:bg-slate-800/80"
           >
             <LogOut className="h-4 w-4" />
             <span>Sign Out</span>
-          </button>
+          </button></form>
         </div>
       </aside>
     </>

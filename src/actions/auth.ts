@@ -7,6 +7,10 @@ import { z } from 'zod';
 import { sendWelcomeEmail } from '@/lib/email';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { normalizeIpAddress, writeAuditLog } from '@/lib/audit';
+import { APP_SESSION_COOKIE, clearSecurityCookies, mfaRequiredForRole, turnstileGate, verifyPayload, type AppSessionPayload } from '@/lib/security';
+import { revokeAppSession, startAppSession } from '@/lib/app-sessions';
+import { securityAlert } from '@/lib/security-alerts';
+import { cookies } from 'next/headers';
 
 function sanitizeRedirectPath(value: unknown, fallback = '/student/dashboard'): string {
   if (typeof value !== 'string' || value.length === 0) return fallback;
@@ -48,6 +52,10 @@ export async function signIn(prevState: any, formData: FormData) {
     formData.get('redirect'),
     '/student/dashboard'
   );
+  const captchaToken = String(formData.get('captchaToken') || '');
+  const remember = formData.get('remember') === 'on';
+  const captchaError = turnstileGate(captchaToken);
+  if (captchaError) return { error: captchaError };
 
   const validated = SignInSchema.safeParse({ email, password });
   if (!validated.success) {
@@ -80,6 +88,7 @@ export async function signIn(prevState: any, formData: FormData) {
       },
       { outcome: 'denied', ip: clientIp }
     );
+    await securityAlert('auth-rate-limited', 'Auth rate limit triggered', 'Repeated sign-in attempts were rate limited.', null, null);
     return {
       error:
         ipLimit.message ||
@@ -92,6 +101,7 @@ export async function signIn(prevState: any, formData: FormData) {
   const { data, error } = await supabase.auth.signInWithPassword({
     email,
     password,
+    options: captchaToken ? { captchaToken } : undefined,
   });
 
   if (error || !data.user) {
@@ -145,6 +155,11 @@ export async function signIn(prevState: any, formData: FormData) {
     }
   }
 
+  await startAppSession(data.user.id, profile?.role ?? 'student', remember);
+  if (mfaRequiredForRole(profile?.role)) {
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal?.currentLevel !== 'aal2') target = `/mfa?next=${encodeURIComponent(target)}`;
+  }
   await writeAuditLog(
     data.user.id,
     'auth.login',
@@ -162,6 +177,9 @@ export async function staffSignIn(prevState: any, formData: FormData) {
   const email = typeof rawEmail === 'string' ? rawEmail.trim() : '';
   const emailNormalized = email.toLowerCase();
   const password = (formData.get('password') as string) || '';
+  const captchaToken = String(formData.get('captchaToken') || '');
+  const captchaError = turnstileGate(captchaToken);
+  if (captchaError) return { error: captchaError };
   const requestedRedirect = sanitizeRedirectPath(
     formData.get('redirect'),
     ''
@@ -198,6 +216,7 @@ export async function staffSignIn(prevState: any, formData: FormData) {
       },
       { outcome: 'denied', ip: clientIp }
     );
+    await securityAlert('auth-rate-limited', 'Auth rate limit triggered', 'Repeated sign-in attempts were rate limited.', null, null);
     return {
       error:
         ipLimit.message ||
@@ -210,6 +229,7 @@ export async function staffSignIn(prevState: any, formData: FormData) {
   const { data, error } = await supabase.auth.signInWithPassword({
     email,
     password,
+    options: captchaToken ? { captchaToken } : undefined,
   });
 
   if (error || !data.user) {
@@ -287,6 +307,11 @@ export async function staffSignIn(prevState: any, formData: FormData) {
     }
   }
 
+  await startAppSession(data.user.id, profile.role, false);
+  if (mfaRequiredForRole(profile.role)) {
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal?.currentLevel !== 'aal2') target = `/mfa?next=${encodeURIComponent(target)}`;
+  }
   await writeAuditLog(
     data.user.id,
     'auth.login',
@@ -305,6 +330,9 @@ export async function signUp(prevState: any, formData: FormData) {
   const emailNormalized = email.toLowerCase();
   const password = (formData.get('password') as string) || '';
   const terms = formData.get('terms');
+  const captchaToken = String(formData.get('captchaToken') || '');
+  const captchaError = turnstileGate(captchaToken);
+  if (captchaError) return { error: captchaError };
 
   if (!terms) {
     return { error: 'You must accept the Terms and Conditions to proceed' };
@@ -340,6 +368,7 @@ export async function signUp(prevState: any, formData: FormData) {
         full_name: fullName,
       },
       emailRedirectTo: `${process.env.NEXT_PUBLIC_APP_URL || 'https://academy.jpsmartsolutions.com'}/api/auth/callback`,
+      captchaToken: captchaToken || undefined,
     },
   });
 
@@ -488,7 +517,11 @@ export async function signOut() {
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  const store = await cookies();
+  const appSession = await verifyPayload<AppSessionPayload>(store.get(APP_SESSION_COOKIE)?.value);
+  await revokeAppSession(appSession?.sid, user?.id);
   await supabase.auth.signOut();
+  await clearSecurityCookies();
   await writeAuditLog(
     user?.id ?? null,
     'auth.logout',
@@ -501,6 +534,9 @@ export async function signOut() {
 }
 
 export async function resetPassword(prevState: any, formData: FormData) {
+  const captchaToken = String(formData.get('captchaToken') || '');
+  const captchaError = turnstileGate(captchaToken);
+  if (captchaError) return { error: captchaError };
   const email = ((formData.get('email') as string) || '').trim();
   const emailNormalized = email.toLowerCase();
 
@@ -523,6 +559,7 @@ export async function resetPassword(prevState: any, formData: FormData) {
       { reason: 'rate_limited' },
       { outcome: 'denied', ip: clientIp }
     );
+    await securityAlert('auth-rate-limited', 'Auth rate limit triggered', 'Repeated sign-in attempts were rate limited.', null, null);
     return {
       error:
         ipLimit.message ||
@@ -533,6 +570,7 @@ export async function resetPassword(prevState: any, formData: FormData) {
 
   const supabase = await createClient();
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    captchaToken: captchaToken || undefined,
     redirectTo: `${process.env.NEXT_PUBLIC_APP_URL || 'https://academy.jpsmartsolutions.com'}/reset-password`,
   });
 
@@ -608,6 +646,8 @@ export async function updatePassword(prevState: any, formData?: FormData) {
     };
   }
 
+  await supabase.auth.signOut({ scope: 'others' });
+  await securityAlert('password-updated', 'Password updated', 'An account password was updated; other sessions were revoked.', user.id, null);
   await writeAuditLog(
     user.id,
     'auth.password_updated',

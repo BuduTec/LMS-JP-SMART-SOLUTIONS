@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '@/components/ui/card';
 import { AlertCircle, Lock, Mail, ArrowRight } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 
 function GoogleIcon() {
   return (
@@ -158,6 +159,7 @@ function LoginForm() {
             </label>
           </div>
 
+          <TurnstileWidget />
           <Button
             type="submit"
             disabled={isPending}

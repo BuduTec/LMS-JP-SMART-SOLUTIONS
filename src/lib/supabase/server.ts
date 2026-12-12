@@ -44,6 +44,7 @@ export async function createClient() {
             cookieStore.set(name, value, {
               ...options,
               sameSite: 'lax',
+              httpOnly: true,
               secure: process.env.NODE_ENV === 'production' ? true : options.secure,
             })
           );

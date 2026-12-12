@@ -60,7 +60,7 @@ export async function GET(request: NextRequest) {
     if (!error) {
       const response = NextResponse.redirect(redirectTo);
       cookiesToForward.forEach(({ name, value, options }) =>
-        response.cookies.set(name, value, { ...options, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' ? true : options.secure })
+        response.cookies.set(name, value, { ...options, sameSite: 'lax', httpOnly: true, secure: process.env.NODE_ENV === 'production' ? true : options.secure })
       );
       return response;
     }

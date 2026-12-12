@@ -15,6 +15,7 @@ import {
   CardFooter,
 } from '@/components/ui/card';
 import { AlertCircle, Lock, Mail, ArrowRight } from 'lucide-react';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 
 export function StaffLoginForm({
   redirectTarget,
@@ -95,6 +96,7 @@ export function StaffLoginForm({
             </div>
           </div>
 
+          <TurnstileWidget />
           <Button
             type="submit"
             disabled={isPending}
