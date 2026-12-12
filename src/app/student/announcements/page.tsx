@@ -1,7 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { getAnnouncementEligibility, getUnreadAnnouncementCount } from '@/lib/announcements';
 import { markAnnouncementRead } from '@/actions/announcements';
 import { formatBody } from '@/lib/format';
@@ -31,7 +31,8 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
   const unreadCount = await getUnreadAnnouncementCount();
 
   const now = new Date().toISOString();
-  let query = supabase
+  const adminSupabase = await createAdminClient();
+  let query = adminSupabase
     .from('announcements')
     .select(
       `
@@ -42,6 +43,10 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
     .not('published_at', 'is', null)
     .lte('published_at', now);
   if (!showArchivedFlag) query = query.eq('is_archived', false);
+  if (!eligibility?.isStaff) {
+    const courseIds = eligibility?.enrolledCourseIds ?? [];
+    query = courseIds.length ? query.or(`is_global.eq.true,course_id.in.(${courseIds.join(',')})`) : query.eq('is_global', true);
+  }
   const { data: announcementsData, count, error: announcementsError } = await query
     .order('is_pinned', { ascending: false })
     .order('published_at', { ascending: false })
