@@ -42,17 +42,14 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
     )
     .not('published_at', 'is', null)
     .lte('published_at', now);
-  if (!eligibility?.isStaff) {
-    const courseIds = eligibility?.enrolledCourseIds ?? [];
-    query = courseIds.length ? query.or(`is_global.eq.true,course_id.in.(${courseIds.join(',')})`) : query.eq('is_global', true);
-  }
   const { data: announcementsData, count, error: announcementsError } = await query
     .order('published_at', { ascending: false })
     .order('id', { ascending: true })
     .range(from, from + PAGE_SIZE - 1);
 
   if (announcementsError) console.error('Student announcements query failed', announcementsError);
-  const announcements = announcementsData || [];
+  const allAnnouncements = announcementsData || [];
+  const announcements = eligibility?.isStaff ? allAnnouncements : allAnnouncements.filter((a: any) => a.is_global || (eligibility?.enrolledCourseIds ?? []).includes(a.course_id));
   const totalCount = count ?? announcements.length;
 
   const readIds = new Set<string>();
