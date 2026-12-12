@@ -11,7 +11,16 @@ import { ArrowLeft, Save } from 'lucide-react';
 
 export default async function NewAssessmentPage() {
   const supabase = await createClient();
-  const { data: courses } = await supabase.from('courses').select('id, title');
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const { data: courses } = user
+    ? await supabase
+        .from('courses')
+        .select('id, title')
+        .eq('instructor_id', user.id)
+        .order('title', { ascending: true })
+    : { data: [] as { id: string; title: string }[] };
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -34,7 +43,11 @@ export default async function NewAssessmentPage() {
                 required
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
               >
-                <option value="">Select Course</option>
+                <option value="">
+                  {(courses || []).length === 0
+                    ? 'No courses assigned to you yet'
+                    : 'Select Course'}
+                </option>
                 {(courses || []).map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.title}
