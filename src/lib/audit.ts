@@ -77,13 +77,24 @@ export function isKnownAuditAction(action: string): action is AuditAction {
 
 const SENSITIVE_KEY_FRAGMENTS = [
   'password',
+  'passwd',
+  'passcode',
   'token',
   'secret',
   'key',
   'authorization',
+  'authentication',
   'cookie',
   'card',
   'cvv',
+  'otp',
+  'pin',
+  'credential',
+  'session',
+  'jwt',
+  'bearer',
+  'signature',
+  'private',
 ] as const;
 
 const REDACTED_VALUE = '[REDACTED]';
@@ -219,13 +230,23 @@ function isValidIpv4(candidate: string): boolean {
 
 function isValidIpv6(candidate: string): boolean {
   if (!candidate.includes(':') || candidate.length > 45) return false;
+  // IPv4-mapped/embedded form e.g. ::ffff:1.2.3.4
+  const v4Tail = candidate.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Tail) {
+    return isValidIpv4(v4Tail[2]) && isValidIpv6(`${v4Tail[1]}0:0`);
+  }
   if (!/^[0-9a-fA-F:]+$/.test(candidate)) return false;
   const doubleColonCount = candidate.split('::').length - 1;
   if (doubleColonCount > 1) return false;
-  const groups = candidate.split(':');
-  if (doubleColonCount === 0 && groups.length !== 8) return false;
-  if (doubleColonCount === 1 && groups.length > 8) return false;
-  return groups.every((group) => group.length <= 4);
+  if (doubleColonCount === 0) {
+    const groups = candidate.split(':');
+    return groups.length === 8 && groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
+  }
+  const [left, right] = candidate.split('::');
+  const leftGroups = left === '' ? [] : left.split(':');
+  const rightGroups = right === '' ? [] : right.split(':');
+  if (leftGroups.length + rightGroups.length > 7) return false;
+  return [...leftGroups, ...rightGroups].every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
 }
 
 export function normalizeIpAddress(raw: string | null | undefined): string | null {
@@ -331,6 +352,11 @@ export async function writeAuditLog(
       ? options.outcome
       : 'success';
 
+  if (!isKnownAuditAction(action)) {
+    console.error('[audit] rejected_unknown_action', { action: String(action).slice(0, 128) });
+    return false;
+  }
+
   try {
     const adminSupabase = await createAdminClient();
     const sanitizedDetails = sanitizeAuditDetails(details);
@@ -355,7 +381,7 @@ export async function writeAuditLog(
     }
 
     // Graceful fallback if the Batch 8 migration has not been applied yet on a target DB.
-    if (error.code === '42703' || error.code === 'PGRST204') {
+    if (error.code === '42703' || error.code === 'PGRST204' || error.code === '22P02') {
       console.warn('[audit] schema_fallback_pre_migration', {
         action,
         outcome,
@@ -369,7 +395,7 @@ export async function writeAuditLog(
           resource_type: resourceType ?? null,
           resource_id: resourceId ?? null,
           details: sanitizedDetails,
-          ip_address: ipAddress,
+          ip_address: error.code === '22P02' ? null : ipAddress,
         });
       if (!fallbackError) return true;
       console.error('[audit] insert_failed', {

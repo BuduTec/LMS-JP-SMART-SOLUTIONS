@@ -47,9 +47,10 @@ CREATE POLICY "audit_logs_admin_select"
 -- Enforce write lockdown at SQL privilege level as well as RLS
 REVOKE ALL ON public.audit_logs FROM PUBLIC;
 REVOKE ALL ON public.audit_logs FROM anon;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.audit_logs FROM authenticated;
+REVOKE ALL ON public.audit_logs FROM authenticated;
 GRANT SELECT ON public.audit_logs TO authenticated;
-GRANT ALL ON public.audit_logs TO service_role;
+GRANT SELECT, INSERT ON public.audit_logs TO service_role;
+REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES ON public.audit_logs FROM service_role;
 
 -- Append-only enforcement: block UPDATE and DELETE even for service_role.
 -- Sole exception: the FK ON DELETE SET NULL anonymisation when a profile is
