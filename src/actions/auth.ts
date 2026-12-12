@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { sendWelcomeEmail } from '@/lib/email';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { normalizeIpAddress, writeAuditLog } from '@/lib/audit';
-import { APP_SESSION_COOKIE, clearSecurityCookies, mfaRequiredForRole, turnstileGate, verifyPayload, type AppSessionPayload } from '@/lib/security';
+import { APP_SESSION_COOKIE, clearSecurityCookies, mfaRequiredForRole, sha256Hex, turnstileGate, verifyPayload, type AppSessionPayload } from '@/lib/security';
 import { revokeAppSession, startAppSession } from '@/lib/app-sessions';
 import { securityAlert } from '@/lib/security-alerts';
 import { cookies } from 'next/headers';
@@ -74,7 +74,7 @@ export async function signIn(prevState: any, formData: FormData) {
   const ipKey = clientIp || 'unknown';
   const [ipLimit, acctLimit] = await Promise.all([
     checkRateLimit(`auth:signin_ip:${ipKey}`, 25, 600),
-    checkRateLimit(`auth:signin_acct:${ipKey}:${emailNormalized}`, 10, 600),
+    checkRateLimit(`auth:signin_acct:${ipKey}:${(await sha256Hex(emailNormalized)).slice(0, 32)}`, 10, 600),
   ]);
   if (!ipLimit.allowed || !acctLimit.allowed) {
     await writeAuditLog(
@@ -127,8 +127,8 @@ export async function signIn(prevState: any, formData: FormData) {
     .eq('id', data.user.id)
     .single();
 
-  // Disabled accounts (security fix, 11 Dec 2026): refuse sign-in.
-  if (profile?.is_active === false) {
+  // Disabled or profile-less accounts: refuse sign-in.
+  if (!profile || profile.is_active === false) {
     await supabase.auth.signOut();
     await writeAuditLog(
       data.user.id,
@@ -136,7 +136,7 @@ export async function signIn(prevState: any, formData: FormData) {
       'auth',
       data.user.id,
       { method: 'password', reason: 'account_disabled' },
-      { outcome: 'denied', actorRole: profile.role, ip: clientIp }
+      { outcome: 'denied', actorRole: profile?.role, ip: clientIp }
     );
     return {
       error:
@@ -202,7 +202,7 @@ export async function staffSignIn(prevState: any, formData: FormData) {
   const ipKey = clientIp || 'unknown';
   const [ipLimit, acctLimit] = await Promise.all([
     checkRateLimit(`auth:staff_signin_ip:${ipKey}`, 20, 600),
-    checkRateLimit(`auth:staff_signin_acct:${ipKey}:${emailNormalized}`, 8, 600),
+    checkRateLimit(`auth:staff_signin_acct:${ipKey}:${(await sha256Hex(emailNormalized)).slice(0, 32)}`, 8, 600),
   ]);
   if (!ipLimit.allowed || !acctLimit.allowed) {
     await writeAuditLog(
@@ -548,7 +548,7 @@ export async function resetPassword(prevState: any, formData: FormData) {
   const ipKey = clientIp || 'unknown';
   const [ipLimit, acctLimit] = await Promise.all([
     checkRateLimit(`auth:reset_ip:${ipKey}`, 15, 600),
-    checkRateLimit(`auth:reset_acct:${ipKey}:${emailNormalized}`, 5, 600),
+    checkRateLimit(`auth:reset_acct:${ipKey}:${(await sha256Hex(emailNormalized)).slice(0, 32)}`, 5, 600),
   ]);
   if (!ipLimit.allowed || !acctLimit.allowed) {
     await writeAuditLog(
@@ -627,9 +627,11 @@ export async function updatePassword(prevState: any, formData?: FormData) {
     };
   }
 
+  const currentPassword = String(fd.get('currentPassword') || '');
   const { error } = await supabase.auth.updateUser({
     password,
-  });
+    ...(currentPassword ? { current_password: currentPassword } : {}),
+  } as { password: string; current_password?: string });
 
   if (error) {
     await writeAuditLog(

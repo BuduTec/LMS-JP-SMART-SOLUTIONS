@@ -163,7 +163,8 @@ export async function updateSession(request: NextRequest) {
 
   const { pathname } = request.nextUrl;
 
-  if (!user && PROTECTED_PREFIXES.some((p) => pathname.startsWith(p))) {
+  const isProtected = PROTECTED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  if (!user && isProtected) {
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     url.searchParams.set('redirect', pathname);
@@ -182,7 +183,7 @@ export async function updateSession(request: NextRequest) {
       .select('role, is_active')
       .eq('id', user.id)
       .single();
-    if (profile?.is_active === false) {
+    if (!profile || profile.is_active === false) {
       await supabase.auth.signOut();
       const url = request.nextUrl.clone();
       url.pathname = '/login';
@@ -198,13 +199,23 @@ export async function updateSession(request: NextRequest) {
   }
 
   // Batch 9B: app-session idle/absolute/revocation + staff MFA (AAL2) gate.
-  if (user && (PROTECTED_PREFIXES.some((p) => pathname.startsWith(p)) || pathname.startsWith('/admin') || pathname.startsWith('/instructor'))) {
+  if (user && isProtected) {
     const appSession = await verifyPayload<AppSessionPayload>(request.cookies.get(APP_SESSION_COOKIE)?.value);
-    if (appSession && appSession.uid === user.id) {
+    if (!appSession || appSession.uid !== user.id) {
+      // No valid signed app session (legacy/pre-9B session, deleted or
+      // forged cookie): force one fresh sign-in so idle/absolute/revoke
+      // policy cannot be bypassed by dropping the cookie.
+      await supabase.auth.signOut();
+      const url = request.nextUrl.clone(); url.pathname = '/login'; url.searchParams.set('timeout', '1');
+      const response = NextResponse.redirect(url);
+      for (const cookie of supabaseResponse.cookies.getAll()) response.cookies.set(cookie);
+      return withCsp(response);
+    }
+    {
       const now = Date.now();
       const limits = sessionLimits(profileRole || appSession.role, appSession.remember);
       const expired = now - appSession.last > limits.idleMs || now - appSession.iat > limits.absoluteMs;
-      const revoked = !expired && (pathname.startsWith('/admin') || pathname.startsWith('/instructor') || pathname.startsWith('/account')) ? await isAppSessionRevoked(appSession.sid) : false;
+      const revoked = !expired ? await isAppSessionRevoked(appSession.sid) : false;
       if (expired || revoked) {
         await supabase.auth.signOut();
         const url = request.nextUrl.clone(); url.pathname = '/login'; url.searchParams.set('timeout', '1');

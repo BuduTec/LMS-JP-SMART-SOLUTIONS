@@ -50,7 +50,7 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        source: '/(admin|instructor|student|checkout)/:path*',
+        source: '/(admin|instructor|student|checkout|mfa|account)/:path*',
         headers: [
           { key: 'Cache-Control', value: 'private, no-store, no-cache, must-revalidate' },
           { key: 'X-Robots-Tag', value: 'noindex, nofollow' },

@@ -10,16 +10,19 @@ export function isStaffRole(role: string | null | undefined): boolean {
 }
 export function mfaRequiredForRole(role: string | null | undefined): boolean {
   if (!isStaffRole(role)) return false;
-  const raw = process.env.MFA_REQUIRED_ROLES;
-  if (raw === undefined) return true;
-  return raw.split(',').map((s) => s.trim()).includes(role as string);
+  const raw = process.env.MFA_REQUIRED_ROLES?.trim().toLowerCase();
+  if (!raw) return true; // unset/empty: fail safe, MFA for all staff
+  if (raw === 'none') return false; // explicit opt-out only
+  const roles = raw.split(',').map((s) => s.trim()).filter((s) => (STAFF_ROLES as readonly string[]).includes(s));
+  if (!roles.length) return true; // typo'd env must not silently disable MFA
+  return roles.includes(role as string);
 }
 export function turnstileConfig() {
   const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() || '';
   const secretConfigured = !!process.env.TURNSTILE_SECRET_KEY?.trim();
   const required =
     process.env.TURNSTILE_REQUIRED === 'true' ||
-    (process.env.NODE_ENV === 'production' && process.env.TURNSTILE_REQUIRED !== 'false' && !!siteKey);
+    (process.env.NODE_ENV === 'production' && process.env.TURNSTILE_REQUIRED !== 'false');
   return { siteKey, secretConfigured, required, configured: !!siteKey && secretConfigured };
 }
 /** Returns an error string when Turnstile must block the request. Token is
@@ -58,7 +61,9 @@ export async function signPayload(payload: Record<string, unknown>): Promise<str
 }
 export async function verifyPayload<T>(token: string | undefined | null): Promise<T | null> {
   if (!token) return null;
-  const [body, sig] = token.split('.');
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
   if (!body || !sig) return null;
   const expected = await hmac(body).catch(() => '');
   if (!expected || expected.length !== sig.length) return null;

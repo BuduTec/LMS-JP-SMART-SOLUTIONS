@@ -22,6 +22,11 @@ export async function startMfaEnrolment(prev: any, formData: FormData) {
   if (!user || profile?.is_active === false) return { error: 'Please sign in again.' };
   const limit = await checkRateLimit(`mfa:enrol:${user.id}`, 5, 600);
   if (!limit.allowed) return { error: limit.message || 'Too many attempts.' };
+  // Clean up abandoned unverified factors so repeated enrolment attempts
+  // cannot exhaust the per-user factor cap and lock staff out of MFA.
+  const { data: existing } = await supabase.auth.mfa.listFactors();
+  if (existing?.totp?.some((f) => f.status === 'verified')) return { error: 'An authenticator is already enrolled. Verify with it instead.' };
+  for (const f of existing?.totp || []) { if (f.status !== 'verified') await supabase.auth.mfa.unenroll({ factorId: f.id }); }
   const { data, error } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: `JP Academy ${new Date().toISOString().slice(0, 10)}` });
   if (error || !data) return { error: 'MFA enrolment is unavailable. Ensure TOTP is enabled in Supabase Auth settings.' };
   return { factorId: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret, next: safeNext(formData.get('next')) };
@@ -63,14 +68,14 @@ export async function stepUpVerify(prev: any, formData: FormData) {
   const limit = await checkRateLimit(`mfa:stepup:${user.id}`, 8, 600);
   if (!limit.allowed) return { error: limit.message || 'Too many attempts.' };
   const code = String(formData.get('code') || '').replace(/\s/g, '');
-  const password = String(formData.get('password') || '');
+  // TOTP only: a password re-sign-in would replace the session and can
+  // downgrade AAL2 -> AAL1, breaking the very staff actions step-up gates.
   let ok = false;
   if (/^\d{6}$/.test(code)) {
     const { data: factors } = await supabase.auth.mfa.listFactors();
     const factor = factors?.totp?.find((f) => f.status === 'verified');
-    if (factor) ok = !(await supabase.auth.mfa.challengeAndVerify({ factorId: factor.id, code })).error;
-  } else if (password && user.email) {
-    ok = !(await supabase.auth.signInWithPassword({ email: user.email, password })).error;
+    if (!factor) return { error: 'No authenticator enrolled. Set up MFA first at /mfa.' };
+    ok = !(await supabase.auth.mfa.challengeAndVerify({ factorId: factor.id, code })).error;
   }
   if (!ok) {
     await writeAuditLog(user.id, 'auth.mfa_failed', 'auth', user.id, { step_up: true }, { outcome: 'failure', actorRole: profile?.role });

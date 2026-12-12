@@ -111,6 +111,10 @@ export function PasswordForm() {
       <CardContent>
         <form action={formAction} className="space-y-4">
           <div className="space-y-1.5">
+            <Label htmlFor="currentPassword">Current Password</Label>
+            <Input id="currentPassword" name="currentPassword" type="password" autoComplete="current-password" required />
+          </div>
+          <div className="space-y-1.5">
             <Label htmlFor="password">New Password</Label>
             <Input
               id="password"

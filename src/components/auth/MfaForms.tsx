@@ -37,8 +37,7 @@ export function StepUpForm({ next }: { next: string }) {
   const [state, action, pending] = useActionState(stepUpVerify, null);
   return <form action={action} className="space-y-4"><input type="hidden" name="next" value={next} />
     {state?.error && <p className="text-sm text-red-600">{state.error}</p>}
-    <div><Label htmlFor="step-code">Authenticator code (preferred)</Label><Input id="step-code" name="code" inputMode="numeric" autoComplete="one-time-code" /></div>
-    <div><Label htmlFor="step-password">Or current password</Label><Input id="step-password" name="password" type="password" autoComplete="current-password" /></div>
+    <div><Label htmlFor="step-code">Authenticator code</Label><Input id="step-code" name="code" inputMode="numeric" autoComplete="one-time-code" required /></div>
     <Button disabled={pending} className="w-full">{pending ? 'Verifying…' : 'Verify for 10 minutes'}</Button></form>;
 }
 export function UnenrollForm({ factorId }: { factorId: string }) {

@@ -80,6 +80,12 @@ export async function GET(request: NextRequest) {
             .select('id, role, is_active')
             .eq('id', user.id)
             .single();
+          if (existing && existing.is_active === false) {
+            await writeAuditLog(user.id, 'auth.oauth_callback', 'auth', user.id,
+              { method: 'oauth', reason: 'account_disabled' },
+              { outcome: 'denied', actorRole: existing.role, ip: clientIp });
+            return NextResponse.redirect(new URL('/login?disabled=1', requestUrl.origin));
+          }
           auditUserId = user.id;
           auditRole = existing?.role ?? 'student';
           if (next === '/student/dashboard') {
@@ -99,6 +105,12 @@ export async function GET(request: NextRequest) {
               is_active: true,
               email_verified: true,
             });
+            if (insertError) {
+              await writeAuditLog(user.id, 'auth.oauth_callback', 'auth', user.id,
+                { method: 'oauth', reason: 'profile_init_failed' },
+                { outcome: 'failure', actorRole: 'student', ip: clientIp });
+              return NextResponse.redirect(new URL('/login?error=auth-code-error', requestUrl.origin));
+            }
             if (!insertError) {
               const welcomeResult = await sendWelcomeEmail(user.email, fullName, {
                 userId: user.id,
