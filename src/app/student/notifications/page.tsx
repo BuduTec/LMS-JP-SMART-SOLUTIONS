@@ -1,8 +1,8 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
-import { Bell, ArrowRight } from 'lucide-react';
-import { markNotificationRead } from '@/actions/student';
+import { Bell, ArrowRight, Trash2 } from 'lucide-react';
+import { markNotificationRead, deleteNotification } from '@/actions/student';
 import Link from 'next/link';
 import { Notification } from '@/types';
 import { NotificationPreferencesForm } from '@/components/student/NotificationPreferencesForm';
@@ -101,6 +101,7 @@ export default async function NotificationsPage({ searchParams }: NotificationsP
                       <ArrowRight className="h-3.5 w-3.5" />
                     </Link>
                   )}
+                  <InlineActionButton action={deleteNotification.bind(null, n.id)} successMessage="Notification deleted." className="text-[11px] font-semibold text-slate-500 hover:text-red-600 p-1 rounded-md" aria-label="Delete notification"><Trash2 className="h-3.5 w-3.5" /></InlineActionButton>
                   {!n.is_read && (
                     <InlineActionButton
                       action={markNotificationRead.bind(null, n.id)}

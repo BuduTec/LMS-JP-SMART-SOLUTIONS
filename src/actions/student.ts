@@ -215,3 +215,15 @@ export async function markNotificationRead(notificationId: string) {
   revalidatePath('/student/notifications');
   return { success: true };
 }
+
+export async function deleteNotification(notificationId: string) {
+  if (!UUID_RE.test(notificationId)) return { error: 'Notification not found' };
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: 'Authentication required' };
+  const { data: deleted, error } = await supabase.from('notifications').delete().eq('id', notificationId).eq('user_id', user.id).select('id');
+  if (error) { console.error('deleteNotification failed', error); return { error: 'Could not delete notification' }; }
+  if (!deleted || deleted.length === 0) return { error: 'Notification not found' };
+  revalidatePath('/student/notifications');
+  return { success: true };
+}
