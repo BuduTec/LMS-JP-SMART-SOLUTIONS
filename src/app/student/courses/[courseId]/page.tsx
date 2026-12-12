@@ -15,8 +15,7 @@ import {
 } from 'lucide-react';
 import { Progress } from '@/components/ui/progress';
 import { notExpiredFilter } from '@/lib/enrolments';
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { sanitizeHref } from '@/lib/format';
 
 interface StudentCoursePageProps {
   params: Promise<{
@@ -36,10 +35,12 @@ export default async function StudentCourseOverviewPage({
 
   if (!user) redirect('/login');
 
-  // Fetch course structure. The URL id may be a UUID or a slug. Branch
-  // on the shape: mixing id.eq.<slug> into an .or() filter makes
-  // Postgres reject the query (22P02 invalid uuid), 404ing slug URLs
-  // (Hydrogen audit, 12 Dec 2026).
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      courseId
+    );
+
+  // Fetch course structure. The URL id may be a UUID or a slug.
   const courseQuery = supabase
     .from('courses')
     .select(`
@@ -65,10 +66,9 @@ export default async function StudentCourseOverviewPage({
         )
       )
     `);
+
   const { data: courseData } = await (
-    UUID_RE.test(courseId)
-      ? courseQuery.eq('id', courseId)
-      : courseQuery.eq('slug', courseId)
+    isUuid ? courseQuery.eq('id', courseId) : courseQuery.eq('slug', courseId)
   ).maybeSingle();
 
   if (!courseData) notFound();
@@ -269,21 +269,38 @@ export default async function StudentCourseOverviewPage({
 
             {allResources.length > 0 ? (
               <div className="space-y-2.5">
-                {allResources.map((res: any) => (
-                  <a
-                    key={res.id}
-                    href={res.file_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="p-3 rounded-xl border border-[#D5E1ED] hover:border-jpblue flex items-center justify-between text-xs text-jpdark hover:bg-jplight transition-colors group"
-                  >
-                    <div className="flex items-center gap-2 truncate">
-                      <FileText className="h-4 w-4 text-jpblue shrink-0" />
-                      <span className="font-semibold truncate">{res.title}</span>
-                    </div>
-                    <Download className="h-3.5 w-3.5 text-jpmuted group-hover:text-jpblue shrink-0 ml-2" />
-                  </a>
-                ))}
+                {allResources.map((res: any) => {
+                  const safeUrl = sanitizeHref(res.file_url);
+                  if (!safeUrl) {
+                    return (
+                      <div
+                        key={res.id}
+                        className="p-3 rounded-xl border border-[#D5E1ED] flex items-center justify-between text-xs text-jpmuted bg-slate-50"
+                      >
+                        <div className="flex items-center gap-2 truncate">
+                          <FileText className="h-4 w-4 text-slate-400 shrink-0" />
+                          <span className="font-semibold truncate">{res.title}</span>
+                        </div>
+                        <span className="text-[10px] uppercase font-bold ml-2 shrink-0">Unavailable</span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <a
+                      key={res.id}
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-3 rounded-xl border border-[#D5E1ED] hover:border-jpblue flex items-center justify-between text-xs text-jpdark hover:bg-jplight transition-colors group"
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        <FileText className="h-4 w-4 text-jpblue shrink-0" />
+                        <span className="font-semibold truncate">{res.title}</span>
+                      </div>
+                      <Download className="h-3.5 w-3.5 text-jpmuted group-hover:text-jpblue shrink-0 ml-2" />
+                    </a>
+                  );
+                })}
               </div>
             ) : (
               <div className="p-4 rounded-xl bg-jplight text-center text-xs text-jpmuted">

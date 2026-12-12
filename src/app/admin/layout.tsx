@@ -34,7 +34,7 @@ export default async function AdminLayout({
 
   return (
     <div className="min-h-screen flex bg-slate-50">
-      <AdminSidebar />
+      <AdminSidebar role={role} />
       <div className="flex-1 flex flex-col overflow-x-hidden min-w-0">
         <header className="h-16 bg-white border-b border-slate-200 pl-14 pr-4 lg:px-8 flex items-center justify-between">
           <div className="flex items-center gap-3 min-w-0">

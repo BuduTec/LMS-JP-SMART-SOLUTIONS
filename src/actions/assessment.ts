@@ -3,6 +3,7 @@
 import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { notifyUsers } from '@/lib/notifications';
+import { issueCertificate } from '@/lib/certificates';
 
 // Batch 4 (12 Dec 2026, Hydrogen audit): assessment integrity.
 // - IDs validated as UUIDs before any query (a malformed id previously
@@ -449,11 +450,17 @@ export async function submitAssessment(
       body: `Congratulations! You scored ${Math.round(scorePercentage)}% and passed your assessment.`,
       link: `/student/assessments/${assessmentId}/results?attemptId=${attemptId}`,
     });
+    // Batch 5: passing the final assessment may complete the course —
+    // issueCertificate re-checks full eligibility (all published
+    // lessons + all published assessments) and no-ops if not eligible
+    // or already issued/revoked.
+    await issueCertificate(user.id, assessment.course_id);
   }
 
   revalidatePath(`/student/assessments/${assessmentId}`);
   revalidatePath('/student/assessments');
   revalidatePath('/student/dashboard');
+  revalidatePath('/student/certificates');
 
   return { success: true, score: scorePercentage, passed };
 }

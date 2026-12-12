@@ -1,12 +1,57 @@
 import React from 'react';
+import { redirect } from 'next/navigation';
+import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
-import { updatePlatformSettings } from '@/actions/admin';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Award, HelpCircle, FileCheck, MessageSquare, Video, Tag, MessagesSquare } from 'lucide-react';
+import { FeatureToggleForm } from '@/components/admin/SettingsForms';
+import {
+  Award,
+  HelpCircle,
+  FileCheck,
+  MessageSquare,
+  Video,
+  Tag,
+  MessagesSquare,
+  Lock,
+} from 'lucide-react';
 
 export default async function AdminFeatureFlagsPage() {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    redirect('/login?redirect=/admin/settings/features');
+  }
+
+  const { data: callerProfile } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .single();
+
+  if (callerProfile?.role !== 'super_admin') {
+    return (
+      <div className="max-w-2xl mx-auto py-12">
+        <Card className="border border-slate-200 bg-white">
+          <CardContent className="p-8 text-center space-y-3">
+            <Lock className="h-10 w-10 text-amber-600 mx-auto" />
+            <h1 className="text-xl font-extrabold text-jpdark">Super Admin Access Required</h1>
+            <p className="text-xs sm:text-sm text-jpmuted max-w-md mx-auto">
+              Feature flags can only be viewed and toggled by a Super Administrator.
+            </p>
+            <div className="pt-2">
+              <Link href="/admin/dashboard" className="btn-primary text-xs py-2 px-5 font-bold inline-flex">
+                Back to Admin Dashboard
+              </Link>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   const { data: dbSettings } = await supabase
     .from('platform_settings')
     .select('*')
@@ -66,11 +111,6 @@ export default async function AdminFeatureFlagsPage() {
     },
   ];
 
-  async function handleToggle(key: string, currentValue: boolean) {
-    'use server';
-    await updatePlatformSettings({ [key]: !currentValue });
-  }
-
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       <div>
@@ -83,7 +123,6 @@ export default async function AdminFeatureFlagsPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {features.map((f) => {
           const Icon = f.icon;
-          const toggleAction = handleToggle.bind(null, f.key, f.enabled);
 
           return (
             <Card key={f.key} className="border border-slate-200 bg-white flex flex-col justify-between">
@@ -104,17 +143,7 @@ export default async function AdminFeatureFlagsPage() {
                 <p className="text-xs text-jpmuted leading-relaxed">{f.desc}</p>
               </CardHeader>
               <CardContent className="pt-2">
-                <form action={toggleAction}>
-                  <Button
-                    type="submit"
-                    variant={f.enabled ? 'outline' : 'default'}
-                    className={`w-full text-xs py-2 font-bold ${
-                      f.enabled ? 'border-slate-300' : 'btn-primary'
-                    }`}
-                  >
-                    {f.enabled ? 'Turn Off Feature' : 'Enable Feature'}
-                  </Button>
-                </form>
+                <FeatureToggleForm featureKey={f.key} enabled={Boolean(f.enabled)} />
               </CardContent>
             </Card>
           );

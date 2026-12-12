@@ -73,7 +73,7 @@ export function extractYouTubeVideoId(input: string): string | null {
 
 /** Privacy-enhanced embed base URL. No `modestbranding`: the parameter is deprecated and has no effect (YouTube IFrame Player API reference, checked 9 Dec 2026). `rel=0` keeps related videos to the same channel. */
 export function buildYouTubeEmbedUrl(videoId: string): string {
-  return `https://www.youtube-nocookie.com/embed/${videoId}?rel=0`;
+  return `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&enablejsapi=1`;
 }
 
 export type YouTubeResolveResult =

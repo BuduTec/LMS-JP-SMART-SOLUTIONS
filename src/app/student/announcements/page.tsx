@@ -6,47 +6,52 @@ import { getAnnouncementEligibility, getUnreadAnnouncementCount } from '@/lib/an
 import { markAnnouncementRead } from '@/actions/announcements';
 import { formatBody } from '@/lib/format';
 import { Megaphone, Globe, BookOpen, Pin, CheckCircle2, Eye } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { InlineActionButton } from '@/components/ui/ActionForm';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
+
+const PAGE_SIZE = 20;
 
 interface StudentAnnouncementsPageProps {
-  searchParams: Promise<{ showArchived?: string }>;
+  searchParams: Promise<{ showArchived?: string; page?: string }>;
 }
 
 export default async function StudentAnnouncementsPage({ searchParams }: StudentAnnouncementsPageProps) {
-  const { showArchived } = await searchParams;
+  const { showArchived, page } = await searchParams;
   const showArchivedFlag = showArchived === '1';
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect('/login');
 
-  // Eligibility (spec §2.2): global announcements require >= 1 active
-  // enrolment (or staff read). The RLS policy enforces the same rule;
-  // this server-side check decides the empty state and the unread
-  // count, so an ineligible student never sees global content.
   const eligibility = await getAnnouncementEligibility();
   const unreadCount = await getUnreadAnnouncementCount();
 
-  // Published only (published_at <= now() — scheduled items stay
-  // hidden), newest first, pinned first. Archived hidden by default.
   const now = new Date().toISOString();
   let query = supabase
     .from('announcements')
-    .select(`
+    .select(
+      `
       id, title, body, course_id, is_global, is_pinned, is_archived, published_at, created_at, updated_at,
       course:courses(title)
-    `)
+    `,
+      { count: 'exact' }
+    )
     .not('published_at', 'is', null)
     .lte('published_at', now);
   if (!showArchivedFlag) query = query.eq('is_archived', false);
-  const { data: announcementsData } = await query
+  const { data: announcementsData, count } = await query
     .order('is_pinned', { ascending: false })
     .order('published_at', { ascending: false })
-    .limit(100);
-  const announcements = announcementsData || [];
+    .order('id', { ascending: true })
+    .range(from, from + PAGE_SIZE - 1);
 
-  // Per-announcement read state (individual rows in announcement_reads).
+  const announcements = announcementsData || [];
+  const totalCount = count ?? announcements.length;
+
   const readIds = new Set<string>();
   if (announcements.length > 0) {
     const { data: reads } = await supabase
@@ -98,9 +103,13 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
       ) : announcements.length === 0 ? (
         <div className="card-jp p-12 text-center space-y-3 border border-dashed border-[#D5E1ED]">
           <Megaphone className="h-10 w-10 text-jpmuted mx-auto" />
-          <h3 className="text-base font-bold text-jpdark">No announcements yet</h3>
+          <h3 className="text-base font-bold text-jpdark">
+            {pageNum > 1 ? 'No announcements on this page' : 'No announcements yet'}
+          </h3>
           <p className="text-xs text-jpmuted max-w-sm mx-auto">
-            New course releases, training updates and important notices will appear here.
+            {pageNum > 1
+              ? 'Return to an earlier page.'
+              : 'New course releases, training updates and important notices will appear here.'}
           </p>
         </div>
       ) : (
@@ -154,18 +163,29 @@ export default async function StudentAnnouncementsPage({ searchParams }: Student
                     {new Date(a.published_at).toLocaleString()}
                   </p>
                   {!isRead && (
-                    <form action={markAnnouncementRead.bind(null, a.id) as unknown as (formData: FormData) => Promise<void>}>
-                      <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>Mark as read</span>
-                      </Button>
-                    </form>
+                    <InlineActionButton
+                      action={markAnnouncementRead.bind(null, a.id)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>Mark as read</span>
+                    </InlineActionButton>
                   )}
                 </div>
               </div>
             );
           })}
         </div>
+      )}
+
+      {eligibility?.eligible && (
+        <Pagination
+          currentPage={pageNum}
+          totalItems={totalCount}
+          pageSize={PAGE_SIZE}
+          basePath="/student/announcements"
+          extraParams={{ showArchived: showArchivedFlag ? '1' : undefined }}
+        />
       )}
 
       <p className="text-[11px] text-jpmuted text-center">

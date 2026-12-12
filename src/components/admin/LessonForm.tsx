@@ -21,18 +21,6 @@ const LESSON_TYPE_OPTIONS = [
 
 type LessonType = (typeof LESSON_TYPE_OPTIONS)[number]['value'];
 
-/**
- * Lesson create/edit form (YouTube hosting decision, 9 Dec 2026).
- *
- * Video lessons carry a "YouTube video ID" field: the 11-character ID (or
- * full link) of the lesson's Unlisted YouTube video, uploaded by the course
- * owner in YouTube Studio. The server action validates the format and
- * checks the video resolves and is embeddable before saving; the field is
- * only shown while the lesson type is Video.
- *
- * Wired with useActionState (same pattern as the course forms, PR #15) so
- * validation errors and success show inline instead of failing silently.
- */
 export function LessonForm({
   lesson,
   moduleId,
@@ -44,11 +32,11 @@ export function LessonForm({
   const [lessonType, setLessonType] = useState<LessonType>(
     (lesson?.type as LessonType) ?? 'video'
   );
+  const [contentValue, setContentValue] = useState<string>(lesson?.content ?? '');
   const action = lesson
     ? updateLesson.bind(null, lesson.id)
     : createLesson.bind(null, moduleId);
   const [state, formAction, isPending] = useActionState(action, {} as FormActionState);
-  // Unique suffix for checkbox ids: several lesson forms share one page.
   const formKey = lesson?.id ?? `new-${moduleId}`;
 
   return (
@@ -57,9 +45,9 @@ export function LessonForm({
       className={isEdit ? 'mt-3 space-y-3 border-t pt-3' : 'space-y-3'}
     >
       <div>
-        <Label htmlFor="lessonTitle">Title</Label>
+        <Label htmlFor={`lessonTitle-${formKey}`}>Title</Label>
         <Input
-          id="lessonTitle"
+          id={`lessonTitle-${formKey}`}
           name="title"
           defaultValue={lesson?.title ?? ''}
           placeholder="e.g. Introduction to Load Flow"
@@ -68,9 +56,9 @@ export function LessonForm({
         />
       </div>
       <div>
-        <Label htmlFor="lessonType">Type</Label>
+        <Label htmlFor={`lessonType-${formKey}`}>Type</Label>
         <select
-          id="lessonType"
+          id={`lessonType-${formKey}`}
           name="type"
           value={lessonType}
           onChange={(e) => setLessonType(e.target.value as LessonType)}
@@ -85,9 +73,9 @@ export function LessonForm({
       </div>
       {lessonType === 'video' && (
         <div>
-          <Label htmlFor="youtubeVideoId">YouTube video ID</Label>
+          <Label htmlFor={`youtubeVideoId-${formKey}`}>YouTube video ID</Label>
           <Input
-            id="youtubeVideoId"
+            id={`youtubeVideoId-${formKey}`}
             name="youtubeVideoId"
             defaultValue={lesson?.video_youtube_id ?? ''}
             placeholder="e.g. dQw4w9WgXcQ or a full YouTube link"
@@ -100,10 +88,47 @@ export function LessonForm({
           </p>
         </div>
       )}
+      {lessonType === 'pdf' ? (
+        <div>
+          <Label htmlFor={`lessonContent-${formKey}`}>PDF URL</Label>
+          <Input
+            id={`lessonContent-${formKey}`}
+            name="content"
+            value={contentValue}
+            onChange={(e) => setContentValue(e.target.value)}
+            placeholder="https://... or /files/guide.pdf"
+            className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white"
+          />
+          <p className="text-xs text-slate-500 mt-1">
+            Enter a valid http(s) URL or a relative path starting with /.
+          </p>
+        </div>
+      ) : lessonType === 'text' || lessonType === 'resource' ? (
+        <div>
+          <Label htmlFor={`lessonContent-${formKey}`}>
+            {lessonType === 'text' ? 'Lesson Content' : 'Resource Content / Notes'}
+          </Label>
+          <Textarea
+            id={`lessonContent-${formKey}`}
+            name="content"
+            value={contentValue}
+            onChange={(e) => setContentValue(e.target.value)}
+            rows={4}
+            placeholder={
+              lessonType === 'text'
+                ? 'Write the full text lesson body...'
+                : 'Notes, reading instructions, or reference details...'
+            }
+            className="w-full min-h-[96px] px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+          />
+        </div>
+      ) : (
+        <input type="hidden" name="content" value={contentValue} />
+      )}
       <div>
-        <Label htmlFor="lessonDuration">Duration (minutes)</Label>
+        <Label htmlFor={`lessonDuration-${formKey}`}>Duration (minutes)</Label>
         <Input
-          id="lessonDuration"
+          id={`lessonDuration-${formKey}`}
           name="durationMinutes"
           type="number"
           min={0}
@@ -113,9 +138,9 @@ export function LessonForm({
         />
       </div>
       <div>
-        <Label htmlFor="lessonDescription">Description</Label>
+        <Label htmlFor={`lessonDescription-${formKey}`}>Description</Label>
         <Textarea
-          id="lessonDescription"
+          id={`lessonDescription-${formKey}`}
           name="description"
           defaultValue={lesson?.description ?? ''}
           placeholder="Optional description"

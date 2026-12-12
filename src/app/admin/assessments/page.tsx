@@ -2,18 +2,35 @@ import React from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { Plus, CheckCircle2 } from 'lucide-react';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function AdminAssessmentsPage() {
+const PAGE_SIZE = 25;
+
+interface AdminAssessmentsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function AdminAssessmentsPage({ searchParams }: AdminAssessmentsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
-  const { data: dbAssessments } = await supabase
+  const { data: dbAssessments, count } = await supabase
     .from('assessments')
-    .select(`
+    .select(
+      `
       *,
       course:courses(title),
       questions(count)
-    `)
-    .order('created_at', { ascending: false });
+    `,
+      { count: 'exact' }
+    )
+    .order('created_at', { ascending: false })
+    .range(from, from + PAGE_SIZE - 1);
+
   const assessments: any[] = dbAssessments || [];
+  const totalCount = count ?? assessments.length;
 
   return (
     <div className="space-y-6">
@@ -37,8 +54,12 @@ export default async function AdminAssessmentsPage() {
 
       {assessments.length === 0 ? (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
-          <p className="text-sm font-bold text-jpdark">No assessments yet</p>
-          <p className="text-xs text-jpmuted mt-1">Assessments appear here once an instructor creates one.</p>
+          <p className="text-sm font-bold text-jpdark">
+            {pageNum > 1 ? 'No assessments on this page' : 'No assessments yet'}
+          </p>
+          <p className="text-xs text-jpmuted mt-1">
+            {pageNum > 1 ? 'Return to an earlier page.' : 'Assessments appear here once an instructor creates one.'}
+          </p>
         </div>
       ) : (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white">
@@ -75,6 +96,13 @@ export default async function AdminAssessmentsPage() {
           </table>
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/assessments"
+      />
     </div>
   );
 }

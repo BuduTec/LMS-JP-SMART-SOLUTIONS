@@ -152,11 +152,7 @@ export async function validateDiscountCode(
       };
     }
   }
-  if (
-    !resolved ||
-    !Number.isFinite(resolved.amount) ||
-    resolved.amount <= 0
-  ) {
+  if (!resolved || !Number.isFinite(resolved.amount) || resolved.amount <= 0) {
     return { valid: false, error: 'Course price could not be determined' };
   }
 
@@ -183,6 +179,7 @@ export async function validateDiscountCode(
     row.discount_type === 'percentage'
       ? Math.min(Math.round((originalMinor * value) / 100), originalMinor)
       : Math.min(Math.round(value * 100), originalMinor);
+
   const originalAmount = originalMinor / 100;
   const discountAmount = discountMinor / 100;
   const amount = (originalMinor - discountMinor) / 100;
@@ -271,6 +268,8 @@ export async function incrementDiscountCodeUse(discountCodeId: string): Promise<
   return data === true;
 }
 
+export type DiscountFormState = { error?: string; success?: string };
+
 export async function createDiscountCode(formData: FormData) {
   await requireRole(['admin', 'super_admin']);
 
@@ -353,8 +352,35 @@ export async function createDiscountCode(formData: FormData) {
   redirect('/admin/discounts');
 }
 
+export async function createDiscountCodeAction(
+  _prevState: DiscountFormState,
+  formData: FormData
+): Promise<DiscountFormState> {
+  try {
+    const res = await createDiscountCode(formData);
+    return res ?? {};
+  } catch (err) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'digest' in err &&
+      typeof (err as { digest?: unknown }).digest === 'string' &&
+      (err as { digest: string }).digest.startsWith('NEXT_REDIRECT')
+    ) {
+      throw err;
+    }
+    return {
+      error: err instanceof Error ? err.message : 'Could not create the discount code',
+    };
+  }
+}
+
 export async function toggleDiscountCode(id: string, isActive: boolean) {
-  await requireRole(['admin', 'super_admin']);
+  try {
+    await requireRole(['admin', 'super_admin']);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const supabase = await createClient();
   const { error } = await supabase
@@ -366,10 +392,15 @@ export async function toggleDiscountCode(id: string, isActive: boolean) {
   }
   revalidatePath('/admin/discounts');
   revalidatePath('/admin/dashboard');
+  return { success: isActive ? 'Discount code activated.' : 'Discount code deactivated.' };
 }
 
 export async function deleteDiscountCode(id: string) {
-  await requireRole(['admin', 'super_admin']);
+  try {
+    await requireRole(['admin', 'super_admin']);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const supabase = await createClient();
   const { error } = await supabase.from('discount_codes').delete().eq('id', id);
@@ -378,4 +409,5 @@ export async function deleteDiscountCode(id: string) {
   }
   revalidatePath('/admin/discounts');
   revalidatePath('/admin/dashboard');
+  return { success: 'Discount code deleted.' };
 }

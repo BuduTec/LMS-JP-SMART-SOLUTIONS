@@ -1,20 +1,37 @@
 import React from 'react';
-import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { formatDate } from '@/lib/utils';
 import { deactivateStudent } from '@/actions/admin';
+import { InlineActionButton } from '@/components/ui/ActionForm';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function AdminStudentsPage() {
+const PAGE_SIZE = 25;
+
+interface AdminStudentsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function AdminStudentsPage({ searchParams }: AdminStudentsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
-  const { data: dbStudents } = await supabase
+  const { data: dbStudents, count } = await supabase
     .from('profiles')
-    .select(`
+    .select(
+      `
       *,
       enrolments(count)
-    `)
+    `,
+      { count: 'exact' }
+    )
     .eq('role', 'student')
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false })
+    .range(from, from + PAGE_SIZE - 1);
+
   const students: any[] = dbStudents || [];
+  const totalCount = count ?? students.length;
 
   return (
     <div className="space-y-6">
@@ -27,8 +44,12 @@ export default async function AdminStudentsPage() {
 
       {students.length === 0 ? (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
-          <p className="text-sm font-bold text-jpdark">No students registered yet</p>
-          <p className="text-xs text-jpmuted mt-1">Students appear here once they sign up.</p>
+          <p className="text-sm font-bold text-jpdark">
+            {pageNum > 1 ? 'No students on this page' : 'No students registered yet'}
+          </p>
+          <p className="text-xs text-jpmuted mt-1">
+            {pageNum > 1 ? 'Return to an earlier page.' : 'Students appear here once they sign up.'}
+          </p>
         </div>
       ) : (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white">
@@ -44,7 +65,7 @@ export default async function AdminStudentsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(students || []).map((student: any) => {
+              {students.map((student: any) => {
                 const enrolmentCount =
                   student.enrolments?.[0]?.count ?? student.enrolment_count ?? 0;
 
@@ -73,18 +94,18 @@ export default async function AdminStudentsPage() {
                       </span>
                     </td>
                     <td className="p-4 text-right pr-5">
-                      <form action={deactivateStudent.bind(null, student.id, !student.is_active) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                        <button
-                          type="submit"
-                          className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${
-                            student.is_active
-                              ? 'bg-slate-100 text-slate-600 hover:bg-rose-50 hover:text-rose-600'
-                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          }`}
-                        >
-                          {student.is_active ? 'Deactivate' : 'Reactivate'}
-                        </button>
-                      </form>
+                      <InlineActionButton
+                        action={deactivateStudent.bind(null, student.id, !student.is_active)}
+                        requireConfirm={student.is_active}
+                        confirmText="Confirm deactivate"
+                        className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${
+                          student.is_active
+                            ? 'bg-slate-100 text-slate-600 hover:bg-rose-50 hover:text-rose-600'
+                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        }`}
+                      >
+                        {student.is_active ? 'Deactivate' : 'Reactivate'}
+                      </InlineActionButton>
                     </td>
                   </tr>
                 );
@@ -93,6 +114,13 @@ export default async function AdminStudentsPage() {
           </table>
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/students"
+      />
     </div>
   );
 }

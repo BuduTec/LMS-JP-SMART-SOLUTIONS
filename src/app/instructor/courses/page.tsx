@@ -1,9 +1,20 @@
 import React from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
-import { BookOpen, Edit } from 'lucide-react';
+import { Edit } from 'lucide-react';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function InstructorCoursesPage() {
+const PAGE_SIZE = 25;
+
+interface InstructorCoursesPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function InstructorCoursesPage({ searchParams }: InstructorCoursesPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
   const {
     data: { user },
@@ -11,15 +22,23 @@ export default async function InstructorCoursesPage() {
 
   if (!user) return null;
 
-  const { data: courses } = await supabase
+  const { data: courses, count } = await supabase
     .from('courses')
-    .select(`
+    .select(
+      `
       *,
       category:categories(name),
       enrolments(count)
-    `)
+    `,
+      { count: 'exact' }
+    )
     .eq('instructor_id', user.id)
-    .order('sort_order', { ascending: true });
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true })
+    .range(from, from + PAGE_SIZE - 1);
+
+  const rows = courses || [];
+  const totalCount = count ?? rows.length;
 
   return (
     <div className="space-y-6">
@@ -42,37 +61,47 @@ export default async function InstructorCoursesPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {(courses || []).length === 0 && (
+            {rows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="p-6 text-center text-jpmuted">
-                  No courses are assigned to you yet. An admin assigns courses to instructors.
+                <td colSpan={5} className="p-8 text-center text-jpmuted">
+                  {pageNum > 1
+                    ? 'No courses on this page.'
+                    : 'No courses are currently assigned to your instructor account.'}
                 </td>
               </tr>
+            ) : (
+              rows.map((c: any) => (
+                <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
+                  <td className="p-4 pl-5 font-bold text-jpdark">{c.title}</td>
+                  <td className="p-4 text-jpmuted">{c.category?.name || 'Power Systems'}</td>
+                  <td className="p-4 font-bold text-jpdark">{c.enrolments?.[0]?.count || 0}</td>
+                  <td className="p-4">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">
+                      {c.status}
+                    </span>
+                  </td>
+                  <td className="p-4 text-right pr-5">
+                    <Link
+                      href={`/instructor/courses/${c.id}`}
+                      className="btn-outline text-[11px] py-1.5 px-3 font-semibold inline-flex items-center gap-1"
+                    >
+                      <Edit className="h-3 w-3" />
+                      <span>Manage</span>
+                    </Link>
+                  </td>
+                </tr>
+              ))
             )}
-            {(courses || []).map((c: any) => (
-              <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
-                <td className="p-4 pl-5 font-bold text-jpdark">{c.title}</td>
-                <td className="p-4 text-jpmuted">{c.category?.name || 'Power Systems'}</td>
-                <td className="p-4 font-bold text-jpdark">{c.enrolments?.[0]?.count || 0}</td>
-                <td className="p-4">
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">
-                    {c.status}
-                  </span>
-                </td>
-                <td className="p-4 text-right pr-5">
-                  <Link
-                    href={`/instructor/courses/${c.id}`}
-                    className="btn-outline text-[11px] py-1.5 px-3 font-semibold inline-flex items-center gap-1"
-                  >
-                    <Edit className="h-3 w-3" />
-                    <span>Manage</span>
-                  </Link>
-                </td>
-              </tr>
-            ))}
           </tbody>
         </table>
       </div>
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/instructor/courses"
+      />
     </div>
   );
 }

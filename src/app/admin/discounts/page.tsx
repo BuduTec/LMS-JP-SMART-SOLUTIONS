@@ -5,22 +5,37 @@ import { formatCurrency, formatDate } from '@/lib/utils';
 import { Plus, Percent, Trash2 } from 'lucide-react';
 import { toggleDiscountCode, deleteDiscountCode } from '@/actions/discount';
 import type { DiscountCodeRow } from '@/actions/discount';
+import { InlineActionButton } from '@/components/ui/ActionForm';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function AdminDiscountsPage() {
+const PAGE_SIZE = 25;
+
+interface AdminDiscountsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function AdminDiscountsPage({ searchParams }: AdminDiscountsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   let codes: (DiscountCodeRow & { course?: { title: string } | null })[] = [];
+  let totalCount = 0;
 
   try {
     const supabase = await createClient();
-    const { data } = await supabase
+    const { data, count } = await supabase
       .from('discount_codes')
-      .select('*, course:courses(title)')
-      .order('created_at', { ascending: false });
+      .select('*, course:courses(title)', { count: 'exact' })
+      .order('created_at', { ascending: false })
+      .range(from, from + PAGE_SIZE - 1);
     if (data && data.length > 0) {
       codes = data as unknown as (DiscountCodeRow & { course?: { title: string } | null })[];
     }
+    totalCount = count ?? codes.length;
   } catch {
-    // Table may not exist yet if the migration has not been applied.
     codes = [];
+    totalCount = 0;
   }
 
   return (
@@ -41,15 +56,20 @@ export default async function AdminDiscountsPage() {
       {codes.length === 0 ? (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
           <Percent className="h-8 w-8 text-jpblue mx-auto" />
-          <h2 className="text-base font-bold text-jpdark mt-3">No discount codes yet</h2>
+          <h2 className="text-base font-bold text-jpdark mt-3">
+            {pageNum > 1 ? 'No discount codes on this page' : 'No discount codes yet'}
+          </h2>
           <p className="text-xs text-jpmuted mt-1 max-w-md mx-auto">
-            You have not created any discount codes. Create one to run a discount sale — percentage or a fixed
-            amount off, for all courses or a single course, with optional usage limits and a validity window.
+            {pageNum > 1
+              ? 'Return to an earlier page.'
+              : 'You have not created any discount codes. Create one to run a discount sale — percentage or a fixed amount off, for all courses or a single course, with optional usage limits and a validity window.'}
           </p>
-          <Link href="/admin/discounts/new" className="btn-primary text-xs py-2.5 px-5 font-bold inline-flex items-center gap-1.5 mt-5">
-            <Plus className="h-4 w-4" />
-            <span>Create Discount Code</span>
-          </Link>
+          {pageNum === 1 && (
+            <Link href="/admin/discounts/new" className="btn-primary text-xs py-2.5 px-5 font-bold inline-flex items-center gap-1.5 mt-5">
+              <Plus className="h-4 w-4" />
+              <span>Create Discount Code</span>
+            </Link>
+          )}
         </div>
       ) : (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white">
@@ -108,27 +128,25 @@ export default async function AdminDiscountsPage() {
                       </span>
                     </td>
                     <td className="p-4 text-right pr-5 space-x-2">
-                      <form action={toggleDiscountCode.bind(null, code.id, !code.is_active) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                        <button
-                          type="submit"
-                          className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${
-                            code.is_active
-                              ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          }`}
-                        >
-                          {code.is_active ? 'Deactivate' : 'Activate'}
-                        </button>
-                      </form>
-                      <form action={deleteDiscountCode.bind(null, code.id) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                        <button
-                          type="submit"
-                          className="text-[11px] font-bold px-3 py-1.5 rounded-full bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors inline-flex items-center gap-1"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>Delete</span>
-                        </button>
-                      </form>
+                      <InlineActionButton
+                        action={toggleDiscountCode.bind(null, code.id, !code.is_active)}
+                        className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${
+                          code.is_active
+                            ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        }`}
+                      >
+                        {code.is_active ? 'Deactivate' : 'Activate'}
+                      </InlineActionButton>
+                      <InlineActionButton
+                        action={deleteDiscountCode.bind(null, code.id)}
+                        requireConfirm
+                        confirmText="Confirm delete"
+                        className="text-[11px] font-bold px-3 py-1.5 rounded-full bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Delete</span>
+                      </InlineActionButton>
                     </td>
                   </tr>
                 );
@@ -137,6 +155,13 @@ export default async function AdminDiscountsPage() {
           </table>
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/discounts"
+      />
     </div>
   );
 }

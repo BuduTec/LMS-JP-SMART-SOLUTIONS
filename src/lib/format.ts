@@ -8,13 +8,40 @@
  * markup is generated. Only http(s) links are linkified.
  */
 
-function escapeHtml(text: string): string {
-  return text
+export function escapeHtml(text: string): string {
+  return (text || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/**
+ * Allow only safe same-origin relative paths (single leading `/`, no `//` or `\`)
+ * or explicit `http:` / `https:` URLs. Returns `null` for `javascript:`, `data:`,
+ * `vbscript:`, control chars, or malformed URLs.
+ */
+export function sanitizeHref(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//') || trimmed.includes('\\')) return null;
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function formatInline(escaped: string): string {

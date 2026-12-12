@@ -24,12 +24,6 @@ import { writeAuditLog } from '@/lib/audit';
  */
 export type FormActionState = { error?: string; success?: string };
 
-/** Admin/super_admin only. Instructors must never reach pricing,
- *  publication status, or community talk settings (Batch 3 audit). */
-async function requireAdmin() {
-  return requireRole(['admin', 'super_admin']);
-}
-
 /**
  * Exported audit-log action (audit fix, 4 Dec 2026).
  *
@@ -155,14 +149,16 @@ function legacyCoursePrice(
  * currency"). Uses the caller's client, so RLS (course_prices_admin_all)
  * applies. Returns an error string on failure, null on success.
  */
+async function requireAdmin() {
+  return requireRole(['admin', 'super_admin']);
+}
+
 async function syncCoursePrices(
   supabase: Awaited<ReturnType<typeof createClient>>,
   courseId: string,
   priceUSD: number | null,
   priceNGN: number | null
 ): Promise<string | null> {
-  // Defence in depth: pricing writes are admin-only even if a future
-  // caller forgets to check (RLS course_prices_admin_all is the backstop).
   await requireAdmin();
   const rows: { course_id: string; currency: string; amount: number }[] = [];
   if (priceUSD !== null) {
@@ -299,72 +295,64 @@ export async function updateCourse(
   formData: FormData
 ): Promise<FormActionState> {
   const caller = await requireCourseAccess(courseId);
-  const isAdmin = caller.role === 'admin' || caller.role === 'super_admin';
+  const isAdminCaller = caller.role === 'admin' || caller.role === 'super_admin';
+
+  const hasRestrictedPrice =
+    (formData.get('priceUSD') !== null && String(formData.get('priceUSD')).trim() !== '') ||
+    (formData.get('priceNGN') !== null && String(formData.get('priceNGN')).trim() !== '');
+  const hasRestrictedStatus =
+    formData.get('status') !== null && String(formData.get('status')).trim() !== '';
+  const hasRestrictedTalk = formData.has('talkEnabled');
+
+  if (!isAdminCaller && (hasRestrictedPrice || hasRestrictedStatus || hasRestrictedTalk)) {
+    return {
+      error:
+        'Only administrators can change course pricing, publication status, or discussion settings.',
+    };
+  }
 
   const title = (formData.get('title') as string)?.trim();
   const shortDescription = (formData.get('shortDescription') as string)?.trim();
   const description = (formData.get('description') as string)?.trim();
   const categoryId = formData.get('categoryId') as string;
-  // Per-currency prices (migration 20261210000001): each optional, the
-  // student chooses at checkout. The legacy single price/currency below
-  // is derived from them (USD preferred) for code that knows one price.
-  const parsedUSD = parseCoursePrice(formData.get('priceUSD'));
-  if ('error' in parsedUSD) return { error: parsedUSD.error };
-  const parsedNGN = parseCoursePrice(formData.get('priceNGN'));
-  if ('error' in parsedNGN) return { error: parsedNGN.error };
-  const { price, currency } = legacyCoursePrice(parsedUSD.price, parsedNGN.price);
   const durationText = (formData.get('durationText') as string)?.trim() || null;
   const instructorName = (formData.get('instructorName') as string)?.trim() || null;
   const mode = formData.get('mode') as string;
   const difficultyLevel = formData.get('difficultyLevel') as any;
-  const status = formData.get('status') as any;
-  const talkEnabled = formData.get('talkEnabled') === 'on';
   const parsedPace = parseCoursePace(formData.get('pace'));
   if ('error' in parsedPace) return { error: parsedPace.error };
 
   if (!title) return { error: 'Course title is required' };
-  if (status && !['draft', 'coming_soon', 'published', 'archived'].includes(status)) {
-    return { error: 'Invalid course status' };
-  }
 
-  const supabase = await createClient();
+  let adminFields: {
+    price: number | null;
+    currency: string;
+    status: string;
+    talk_enabled: boolean;
+  } | null = null;
+  let parsedPriceUSD: number | null = null;
+  let parsedPriceNGN: number | null = null;
 
-  if (!isAdmin) {
-    // Instructors may edit their own course content, but pricing,
-    // publication status and talk settings are admin-only. Reject any
-    // attempted change honestly instead of silently ignoring it;
-    // unchanged values submitted by a form are tolerated.
-    const [{ data: current }, { data: currentPrices }] = await Promise.all([
-      supabase
-        .from('courses')
-        .select('status, talk_enabled')
-        .eq('id', courseId)
-        .eq('instructor_id', caller.userId)
-        .maybeSingle(),
-      supabase
-        .from('course_prices')
-        .select('currency, amount')
-        .eq('course_id', courseId),
-    ]);
-    if (!current) {
-      return { error: 'You can only manage your own courses.' };
+  if (isAdminCaller) {
+    // Per-currency prices (migration 20261210000001): admin-only.
+    const parsedUSD = parseCoursePrice(formData.get('priceUSD'));
+    if ('error' in parsedUSD) return { error: parsedUSD.error };
+    const parsedNGN = parseCoursePrice(formData.get('priceNGN'));
+    if ('error' in parsedNGN) return { error: parsedNGN.error };
+    parsedPriceUSD = parsedUSD.price;
+    parsedPriceNGN = parsedNGN.price;
+    const { price, currency } = legacyCoursePrice(parsedPriceUSD, parsedPriceNGN);
+    const status = formData.get('status') as any;
+    if (status && !['draft', 'coming_soon', 'published', 'archived'].includes(status)) {
+      return { error: 'Invalid course status' };
     }
-    const currentUSD =
-      currentPrices?.find((p) => p.currency === 'USD')?.amount ?? null;
-    const currentNGN =
-      currentPrices?.find((p) => p.currency === 'NGN')?.amount ?? null;
-    const priceChanged =
-      (formData.has('priceUSD') && parsedUSD.price !== currentUSD) ||
-      (formData.has('priceNGN') && parsedNGN.price !== currentNGN);
-    const statusChanged = !!status && status !== current.status;
-    const talkChanged =
-      formData.has('talkEnabled') && talkEnabled !== !!current.talk_enabled;
-    if (priceChanged || statusChanged || talkChanged) {
-      return {
-        error:
-          'Only an admin can change course pricing, publication status, or discussion settings.',
-      };
-    }
+    const talkEnabled = formData.get('talkEnabled') === 'on';
+    adminFields = {
+      price,
+      currency,
+      status: status || 'draft',
+      talk_enabled: talkEnabled,
+    };
   }
 
   // Optional replacement image: validate + upload, and set image_url to the
@@ -378,43 +366,47 @@ export async function updateCourse(
     imageUrl = uploaded.url;
   }
 
-  // Admin-only fields (price/currency/status/talk_enabled) are included
-  // only for admins; a non-admin update is additionally scoped to
-  // courses they own, so a swapped courseId updates zero rows.
-  let updateQuery = supabase
+  const supabase = await createClient();
+  let query = supabase
     .from('courses')
     .update({
       title,
       short_description: shortDescription,
       description,
       category_id: categoryId || null,
-      ...(isAdmin ? { price, currency, status: status || 'draft', talk_enabled: talkEnabled } : {}),
       duration_text: durationText,
       instructor_name: instructorName,
       mode: mode || 'Online',
       pace: parsedPace.pace,
       difficulty_level: difficultyLevel,
+      ...(adminFields ?? {}),
       ...(imageUrl !== undefined ? { image_url: imageUrl } : {}),
       updated_at: new Date().toISOString(),
     })
     .eq('id', courseId);
-  if (!isAdmin) {
-    updateQuery = updateQuery.eq('instructor_id', caller.userId);
+
+  if (!isAdminCaller) {
+    query = query.eq('instructor_id', caller.userId);
   }
-  const { data: updated, error } = await updateQuery.select('id').maybeSingle();
+
+  const { data: updatedCourse, error } = await query.select('id').maybeSingle();
 
   if (error) {
     return { error: error.message || 'Could not update the course' };
   }
-  if (!updated) {
-    return { error: 'You can only manage your own courses.' };
+  if (!updatedCourse) {
+    return {
+      error: isAdminCaller
+        ? 'Course not found'
+        : 'You can only manage your own courses.',
+    };
   }
 
-  if (isAdmin) {
+  if (isAdminCaller) {
     // Per-currency prices. If this write fails the course row already has
     // the new fallback price, so checkout keeps working — but the form
     // reports the error so the admin retries the save.
-    const priceError = await syncCoursePrices(supabase, courseId, parsedUSD.price, parsedNGN.price);
+    const priceError = await syncCoursePrices(supabase, courseId, parsedPriceUSD, parsedPriceNGN);
     if (priceError) {
       return { error: priceError };
     }
@@ -423,30 +415,42 @@ export async function updateCourse(
   revalidatePath('/admin/courses');
   revalidatePath(`/admin/courses/${courseId}`);
   revalidatePath('/admin/dashboard');
+  revalidatePath('/instructor/courses');
+  revalidatePath(`/instructor/courses/${courseId}`);
   revalidatePath('/courses');
   return { success: 'Course updated' };
 }
 
 export async function publishCourse(courseId: string, publish: boolean) {
-  // Publication is an admin decision; instructors cannot self-publish.
-  await requireAdmin();
+  try {
+    await requireAdmin();
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const supabase = await createClient();
-  const { error } = await supabase
+  const { data: updatedCourse, error } = await supabase
     .from('courses')
     .update({
       status: publish ? 'published' : 'draft',
       updated_at: new Date().toISOString(),
     })
-    .eq('id', courseId);
+    .eq('id', courseId)
+    .select('id')
+    .maybeSingle();
 
   if (error) {
     return { error: error.message || 'Could not change the course status' };
   }
+  if (!updatedCourse) {
+    return { error: 'Course not found' };
+  }
 
   revalidatePath('/admin/courses');
+  revalidatePath(`/admin/courses/${courseId}`);
   revalidatePath('/admin/dashboard');
   revalidatePath('/courses');
+  return { success: publish ? 'Course published live.' : 'Course moved to draft.' };
 }
 
 export async function deleteCourse(courseId: string) {
@@ -463,8 +467,12 @@ export async function deleteCourse(courseId: string) {
   revalidatePath('/admin/dashboard');
 }
 
-export async function createCategory(formData: FormData) {
-  await requireRole(['admin', 'super_admin']);
+export async function createCategory(formData: FormData): Promise<FormActionState> {
+  try {
+    await requireRole(['admin', 'super_admin']);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const name = (formData.get('name') as string)?.trim();
   const description = (formData.get('description') as string)?.trim();
@@ -486,6 +494,14 @@ export async function createCategory(formData: FormData) {
 
   revalidatePath('/admin/categories');
   revalidatePath('/admin/courses');
+  return { success: `Category "${name}" added.` };
+}
+
+export async function createCategoryAction(
+  _prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  return createCategory(formData);
 }
 
 /**
@@ -603,20 +619,30 @@ export async function grantManualEnrolment(
 }
 
 export async function deactivateStudent(studentId: string, isActive: boolean) {
-  await requireRole(['admin', 'super_admin']);
+  try {
+    await requireRole(['admin', 'super_admin']);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const supabase = await createClient();
-  const { error } = await supabase
+  const { data: updatedProfile, error } = await supabase
     .from('profiles')
     .update({ is_active: isActive, updated_at: new Date().toISOString() })
-    .eq('id', studentId);
+    .eq('id', studentId)
+    .select('id')
+    .maybeSingle();
 
   if (error) {
     return { error: error.message || 'Could not update the student' };
   }
+  if (!updatedProfile) {
+    return { error: 'Student not found' };
+  }
 
   revalidatePath('/admin/students');
   revalidatePath('/admin/dashboard');
+  return { success: isActive ? 'Student reactivated.' : 'Student deactivated.' };
 }
 
 /**
@@ -697,29 +723,150 @@ export async function revokeEnrolment(
   };
 }
 
-export async function updatePlatformSettings(data: Record<string, any>) {
-  await requireRole(['super_admin']);
+const ALLOWED_PLATFORM_SETTINGS_KEYS = new Set([
+  'academy_name',
+  'academy_description',
+  'support_email',
+  'support_phone',
+  'maintenance_mode',
+  'certificates_enabled',
+  'quizzes_enabled',
+  'assignments_enabled',
+  'discussions_enabled',
+  'communities_enabled',
+  'live_classes_enabled',
+  'coupons_enabled',
+  'announcements_enabled',
+  'drip_content_enabled',
+  'instructor_accounts_enabled',
+  'prerequisites_enabled',
+  'ratings_enabled',
+  'reviews_enabled',
+]);
+
+export async function updatePlatformSettings(
+  data: Record<string, unknown>
+): Promise<FormActionState> {
+  const caller = await requireRole(['super_admin']);
+
+  const TEXT_SETTINGS_KEYS = new Set([
+    'academy_name',
+    'academy_description',
+    'support_email',
+    'support_phone',
+  ]);
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(data || {})) {
+    if (!ALLOWED_PLATFORM_SETTINGS_KEYS.has(key)) continue;
+    if (TEXT_SETTINGS_KEYS.has(key)) {
+      if (value !== null && typeof value !== 'string') {
+        return { error: `Invalid value for ${key}.` };
+      }
+      sanitized[key] = value;
+    } else {
+      // Every remaining allowlisted key is a boolean feature flag.
+      if (typeof value !== 'boolean') {
+        return { error: `Invalid value for ${key}.` };
+      }
+      sanitized[key] = value;
+    }
+  }
+  if (
+    typeof sanitized.support_email === 'string' &&
+    sanitized.support_email.trim() !== '' &&
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sanitized.support_email.trim())
+  ) {
+    return { error: 'Support email is not a valid email address.' };
+  }
+
+  if (Object.keys(sanitized).length === 0) {
+    return { error: 'No valid settings fields provided.' };
+  }
+
+  if ('academy_name' in sanitized) {
+    const name = String(sanitized.academy_name ?? '').trim();
+    if (!name) return { error: 'Academy brand name is required.' };
+    sanitized.academy_name = name;
+  }
 
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  const { error } = await supabase
+  const { data: updatedSettings, error } = await supabase
     .from('platform_settings')
     .update({
-      ...data,
+      ...sanitized,
       updated_at: new Date().toISOString(),
-      updated_by: user?.id,
+      updated_by: caller.userId,
     })
-    .eq('id', 1);
+    .eq('id', 1)
+    .select('id')
+    .maybeSingle();
 
   if (error) {
     return { error: error.message || 'Could not update platform settings' };
   }
+  if (!updatedSettings) {
+    return { error: 'Platform settings row not found; nothing was saved.' };
+  }
 
+  await writeAuditLog(
+    caller.userId,
+    'update_platform_settings',
+    'platform_settings',
+    '1',
+    sanitized
+  );
+
+  revalidatePath('/');
   revalidatePath('/admin/settings');
   revalidatePath('/admin/settings/features');
   revalidatePath('/admin/audit-logs');
+  return { success: 'Platform settings saved.' };
+}
+
+export async function saveGeneralSettingsAction(
+  _prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  try {
+    const academyName = String(formData.get('academyName') ?? '').trim();
+    const supportEmail = String(formData.get('supportEmail') ?? '').trim() || null;
+    const supportPhone = String(formData.get('supportPhone') ?? '').trim() || null;
+    const maintenanceMode = formData.get('maintenanceMode') === 'on';
+
+    return await updatePlatformSettings({
+      academy_name: academyName,
+      support_email: supportEmail,
+      support_phone: supportPhone,
+      maintenance_mode: maintenanceMode,
+    });
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Only super administrators can update platform settings.',
+    };
+  }
+}
+
+export async function toggleFeatureFlagAction(
+  key: string,
+  nextValue: boolean,
+  _prevState: FormActionState
+): Promise<FormActionState> {
+  try {
+    const res = await updatePlatformSettings({ [key]: nextValue });
+    if (res.error) return res;
+    return {
+      success: nextValue ? 'Feature enabled.' : 'Feature disabled.',
+    };
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Only super administrators can toggle platform features.',
+    };
+  }
 }
 

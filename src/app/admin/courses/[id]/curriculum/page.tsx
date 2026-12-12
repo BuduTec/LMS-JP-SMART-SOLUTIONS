@@ -3,16 +3,10 @@ import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import {
   ArrowLeft,
   ArrowUp,
   ArrowDown,
-  Plus,
-  Save,
   Trash2,
   Copy,
   Video,
@@ -22,8 +16,6 @@ import {
   BookOpen,
 } from 'lucide-react';
 import {
-  createModule,
-  updateModule,
   deleteModule,
   moveModule,
   deleteLesson,
@@ -31,6 +23,8 @@ import {
   duplicateCourse,
 } from '@/actions/curriculum';
 import { LessonForm } from '@/components/admin/LessonForm';
+import { CreateModuleForm, UpdateModuleForm } from '@/components/admin/ModuleForms';
+import { InlineActionButton } from '@/components/ui/ActionForm';
 import { Course, Module } from '@/types';
 
 interface CurriculumPageProps {
@@ -70,6 +64,7 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
           title,
           type,
           description,
+          content,
           duration_minutes,
           is_preview,
           is_published,
@@ -95,12 +90,14 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
           <ArrowLeft className="h-3.5 w-3.5" />
           <span>Back to Course Details</span>
         </Link>
-        <form action={duplicateCourse.bind(null, course.id) as unknown as (formData: FormData) => Promise<void>}>
-          <button type="submit" className="btn-outline text-xs py-2 px-3 font-semibold inline-flex items-center gap-1.5">
-            <Copy className="h-3.5 w-3.5" />
-            <span>Duplicate as Template</span>
-          </button>
-        </form>
+        <InlineActionButton
+          action={duplicateCourse.bind(null, course.id)}
+          pendingText="Duplicating..."
+          className="btn-outline text-xs py-2 px-3 font-semibold inline-flex items-center gap-1.5"
+        >
+          <Copy className="h-3.5 w-3.5" />
+          <span>Duplicate as Template</span>
+        </InlineActionButton>
       </div>
 
       <div>
@@ -117,20 +114,7 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
           <CardTitle className="text-base font-extrabold text-jpdark">Add Module</CardTitle>
         </CardHeader>
         <CardContent>
-          <form action={createModule.bind(null, course.id) as unknown as (formData: FormData) => Promise<void>} className="space-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="module-title">Module Title</Label>
-              <Input id="module-title" name="title" required placeholder="e.g. Power Flow Analysis" />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="module-description">Description</Label>
-              <Textarea id="module-description" name="description" rows={2} placeholder="What this module covers" />
-            </div>
-            <Button type="submit" className="btn-primary text-xs py-2 px-5 font-bold flex items-center gap-1.5">
-              <Plus className="h-4 w-4" />
-              <span>Add Module</span>
-            </Button>
-          </form>
+          <CreateModuleForm courseId={course.id} />
         </CardContent>
       </Card>
 
@@ -154,45 +138,38 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${mod.is_published ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
                     {mod.is_published ? 'Published' : 'Draft'}
                   </span>
-                  <form action={moveModule.bind(null, mod.id, 'up') as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                    <button type="submit" title="Move up" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                  </form>
-                  <form action={moveModule.bind(null, mod.id, 'down') as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                    <button type="submit" title="Move down" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </button>
-                  </form>
-                  <form action={deleteModule.bind(null, mod.id) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                    <button type="submit" title="Delete module and its lessons" className="p-1.5 rounded-md bg-rose-50 border border-rose-100 text-rose-700 hover:bg-rose-100">
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </form>
+                  <InlineActionButton
+                    action={moveModule.bind(null, mod.id, 'up')}
+                    title="Move up"
+                    className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </InlineActionButton>
+                  <InlineActionButton
+                    action={moveModule.bind(null, mod.id, 'down')}
+                    title="Move down"
+                    className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </InlineActionButton>
+                  <InlineActionButton
+                    action={deleteModule.bind(null, mod.id)}
+                    title="Delete module and its lessons"
+                    requireConfirm
+                    confirmText="Delete module"
+                    className="p-1.5 rounded-md bg-rose-50 border border-rose-100 text-rose-700 hover:bg-rose-100"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </InlineActionButton>
                 </span>
               </div>
               <CardContent className="p-4 space-y-4">
-                {/* Edit module */}
-                <form action={updateModule.bind(null, mod.id) as unknown as (formData: FormData) => Promise<void>} className="space-y-3 border-b border-slate-100 pb-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <Label htmlFor={`mod-title-${mod.id}`}>Title</Label>
-                      <Input id={`mod-title-${mod.id}`} name="title" defaultValue={mod.title} required />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor={`mod-desc-${mod.id}`}>Description</Label>
-                      <Input id={`mod-desc-${mod.id}`} name="description" defaultValue={mod.description || ''} />
-                    </div>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs font-medium text-jpdark">
-                    <input type="checkbox" name="isPublished" defaultChecked={mod.is_published} className="h-4 w-4" />
-                    Published (visible to students when the course is published)
-                  </label>
-                  <Button type="submit" className="btn-outline text-[11px] py-1.5 px-4 font-bold inline-flex items-center gap-1">
-                    <Save className="h-3.5 w-3.5" />
-                    <span>Save Module</span>
-                  </Button>
-                </form>
+                <UpdateModuleForm
+                  moduleId={mod.id}
+                  defaultTitle={mod.title}
+                  defaultDescription={mod.description || ''}
+                  defaultPublished={mod.is_published}
+                />
 
                 {/* Lessons */}
                 <div className="space-y-3">
@@ -216,21 +193,29 @@ export default async function AdminCurriculumPage({ params }: CurriculumPageProp
                             )}
                           </span>
                           <span className="flex items-center gap-1.5">
-                            <form action={moveLesson.bind(null, lesson.id, 'up') as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                              <button type="submit" title="Move up" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                            </form>
-                            <form action={moveLesson.bind(null, lesson.id, 'down') as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                              <button type="submit" title="Move down" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                            </form>
-                            <form action={deleteLesson.bind(null, lesson.id) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                              <button type="submit" title="Delete lesson" className="p-1.5 rounded-md bg-rose-50 border border-rose-100 text-rose-700 hover:bg-rose-100">
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </form>
+                            <InlineActionButton
+                              action={moveLesson.bind(null, lesson.id, 'up')}
+                              title="Move up"
+                              className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </InlineActionButton>
+                            <InlineActionButton
+                              action={moveLesson.bind(null, lesson.id, 'down')}
+                              title="Move down"
+                              className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </InlineActionButton>
+                            <InlineActionButton
+                              action={deleteLesson.bind(null, lesson.id)}
+                              title="Delete lesson"
+                              requireConfirm
+                              confirmText="Delete lesson"
+                              className="p-1.5 rounded-md bg-rose-50 border border-rose-100 text-rose-700 hover:bg-rose-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </InlineActionButton>
                           </span>
                         </div>
                         <LessonForm lesson={lesson} moduleId={mod.id} />

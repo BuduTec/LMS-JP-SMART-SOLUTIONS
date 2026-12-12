@@ -1,10 +1,7 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
-import { createCategory } from '@/actions/admin';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { CategoryForm } from '@/components/admin/CategoryForm';
 import { FolderTree, Plus } from 'lucide-react';
 
 export default async function AdminCategoriesPage() {
@@ -39,32 +36,7 @@ export default async function AdminCategoriesPage() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <form action={createCategory as unknown as (formData: FormData) => Promise<void>} className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-            <div className="space-y-1">
-              <Label htmlFor="name">Category Name</Label>
-              <Input
-                id="name"
-                name="name"
-                required
-                placeholder="e.g. Substation Automation"
-                className="h-10 text-xs"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="description">Description</Label>
-              <Input
-                id="description"
-                name="description"
-                placeholder="IEC 61850 & SCADA engineering courses"
-                className="h-10 text-xs"
-              />
-            </div>
-
-            <Button type="submit" className="btn-primary text-xs py-2 px-5 font-bold h-10">
-              Add Category
-            </Button>
-          </form>
+          <CategoryForm />
         </CardContent>
       </Card>
 

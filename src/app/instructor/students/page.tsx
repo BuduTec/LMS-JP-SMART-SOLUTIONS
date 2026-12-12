@@ -1,35 +1,56 @@
 import React from 'react';
+import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { notExpiredFilter } from '@/lib/enrolments';
 import { formatDate } from '@/lib/utils';
+import { notExpiredFilter } from '@/lib/enrolments';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function InstructorStudentsPage() {
+const PAGE_SIZE = 25;
+
+interface InstructorStudentsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function InstructorStudentsPage({ searchParams }: InstructorStudentsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // Only students actively enrolled (and not expired) in this
-  // instructor's own courses. The RLS hardening migration grants
-  // instructors SELECT on exactly those enrolments/profiles.
-  const { data: ownCourses } = user
-    ? await supabase.from('courses').select('id').eq('instructor_id', user.id)
-    : { data: [] as { id: string }[] };
-  const ownCourseIds = (ownCourses || []).map((c) => c.id);
+  if (!user) redirect('/login');
 
-  const { data: enrolments } = ownCourseIds.length
-    ? await supabase
-        .from('enrolments')
-        .select(`
-          *,
-          student:profiles!enrolments_student_id_fkey(full_name, email, phone),
-          course:courses(title)
-        `)
-        .in('course_id', ownCourseIds)
-        .eq('is_active', true)
-        .or(notExpiredFilter())
-        .order('enrolled_at', { ascending: false })
-    : { data: [] as any[] };
+  const { data: instructorCourses } = await supabase
+    .from('courses')
+    .select('id')
+    .eq('instructor_id', user.id);
+
+  const courseIds = (instructorCourses || []).map((c) => c.id);
+
+  const { data: enrolments, count } =
+    courseIds.length > 0
+      ? await supabase
+          .from('enrolments')
+          .select(
+            `
+            *,
+            student:profiles!enrolments_student_id_fkey(full_name, email, phone),
+            course:courses(title)
+          `,
+            { count: 'exact' }
+          )
+          .in('course_id', courseIds)
+          .eq('is_active', true)
+          .or(notExpiredFilter())
+          .order('enrolled_at', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1)
+      : { data: [], count: 0 };
+
+  const rows = enrolments || [];
+  const totalCount = count ?? rows.length;
 
   return (
     <div className="space-y-6">
@@ -51,27 +72,37 @@ export default async function InstructorStudentsPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {(enrolments || []).length === 0 && (
+            {rows.length === 0 ? (
               <tr>
-                <td colSpan={4} className="p-6 text-center text-jpmuted">
-                  No active students in your assigned courses yet.
+                <td colSpan={4} className="p-8 text-center text-jpmuted">
+                  {pageNum > 1
+                    ? 'No students on this page.'
+                    : 'No enrolled students found for your assigned courses.'}
                 </td>
               </tr>
+            ) : (
+              rows.map((e: any) => (
+                <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
+                  <td className="p-4 pl-5">
+                    <div className="font-bold text-jpdark">{e.student?.full_name || 'Student'}</div>
+                    <div className="text-[11px] text-jpmuted">{e.student?.email}</div>
+                  </td>
+                  <td className="p-4 text-jpmuted">{e.student?.phone || '—'}</td>
+                  <td className="p-4 font-semibold text-jpdark">{e.course?.title}</td>
+                  <td className="p-4 pr-5 text-right text-jpmuted">{formatDate(e.enrolled_at)}</td>
+                </tr>
+              ))
             )}
-            {(enrolments || []).map((e: any) => (
-              <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
-                <td className="p-4 pl-5">
-                  <div className="font-bold text-jpdark">{e.student?.full_name || 'Student'}</div>
-                  <div className="text-[11px] text-jpmuted">{e.student?.email}</div>
-                </td>
-                <td className="p-4 text-jpmuted">{e.student?.phone || '—'}</td>
-                <td className="p-4 font-semibold text-jpdark">{e.course?.title}</td>
-                <td className="p-4 pr-5 text-right text-jpmuted">{formatDate(e.enrolled_at)}</td>
-              </tr>
-            ))}
           </tbody>
         </table>
       </div>
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/instructor/students"
+      />
     </div>
   );
 }

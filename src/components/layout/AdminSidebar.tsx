@@ -26,7 +26,7 @@ import { createClient } from '@/lib/supabase/client';
 import { BrandLogo } from '@/components/BrandLogo';
 import toast from 'react-hot-toast';
 
-export function AdminSidebar() {
+export function AdminSidebar({ role }: { role?: string }) {
   const pathname = usePathname();
   const router = useRouter();
   const supabase = createClient();
@@ -40,6 +40,7 @@ export function AdminSidebar() {
   };
 
   const closeDrawer = () => setOpen(false);
+  const isSuperAdmin = role === 'super_admin';
 
   const navSections = [
     {
@@ -71,8 +72,12 @@ export function AdminSidebar() {
     {
       title: 'System & Security',
       items: [
-        { name: 'Feature Settings', href: '/admin/settings/features', icon: Sliders },
-        { name: 'Platform Settings', href: '/admin/settings', icon: ShieldAlert },
+        ...(isSuperAdmin
+          ? [
+              { name: 'Feature Settings', href: '/admin/settings/features', icon: Sliders },
+              { name: 'Platform Settings', href: '/admin/settings', icon: ShieldAlert },
+            ]
+          : []),
         { name: 'Audit Logs', href: '/admin/audit-logs', icon: History },
       ],
     },

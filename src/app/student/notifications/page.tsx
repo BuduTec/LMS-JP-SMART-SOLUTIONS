@@ -1,14 +1,26 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
-import { Bell, CheckCircle2, ArrowRight } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
+import { Bell, ArrowRight } from 'lucide-react';
 import { markNotificationRead } from '@/actions/student';
 import Link from 'next/link';
 import { Notification } from '@/types';
 import { NotificationPreferencesForm } from '@/components/student/NotificationPreferencesForm';
+import { sanitizeHref } from '@/lib/format';
+import { InlineActionButton } from '@/components/ui/ActionForm';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function NotificationsPage() {
+const PAGE_SIZE = 20;
+
+interface NotificationsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function NotificationsPage({ searchParams }: NotificationsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
   const {
     data: { user },
@@ -16,13 +28,15 @@ export default async function NotificationsPage() {
 
   if (!user) redirect('/login');
 
-  const { data: notificationsData } = await supabase
+  const { data: notificationsData, count } = await supabase
     .from('notifications')
-    .select('*')
+    .select('*', { count: 'exact' })
     .eq('user_id', user.id)
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false })
+    .range(from, from + PAGE_SIZE - 1);
 
   const notifications: Notification[] = (notificationsData as unknown as Notification[]) || [];
+  const totalCount = count ?? notifications.length;
 
   // Current preferences (defaults true when no row exists).
   const { data: prefs } = await supabase
@@ -48,8 +62,7 @@ export default async function NotificationsPage() {
       <div className="space-y-3">
         {notifications.length > 0 ? (
           notifications.map((n) => {
-            const markReadAction = markNotificationRead.bind(null, n.id);
-
+            const safeLink = sanitizeHref(n.link);
             return (
               <div
                 key={n.id}
@@ -79,9 +92,9 @@ export default async function NotificationsPage() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {n.link && (
+                  {safeLink && (
                     <Link
-                      href={n.link}
+                      href={safeLink}
                       className="text-xs font-bold text-jpblue hover:underline flex items-center gap-1"
                     >
                       <span>View</span>
@@ -89,14 +102,13 @@ export default async function NotificationsPage() {
                     </Link>
                   )}
                   {!n.is_read && (
-                    <form action={markReadAction}>
-                      <button
-                        type="submit"
-                        className="text-[11px] font-semibold text-slate-500 hover:text-jpblue p-1 rounded-md"
-                      >
-                        Mark as read
-                      </button>
-                    </form>
+                    <InlineActionButton
+                      action={markNotificationRead.bind(null, n.id)}
+                      successMessage="Marked as read."
+                      className="text-[11px] font-semibold text-slate-500 hover:text-jpblue p-1 rounded-md"
+                    >
+                      Mark as read
+                    </InlineActionButton>
                   )}
                 </div>
               </div>
@@ -105,13 +117,24 @@ export default async function NotificationsPage() {
         ) : (
           <div className="card-jp p-12 text-center space-y-3 border border-dashed border-[#D5E1ED]">
             <Bell className="h-8 w-8 text-jpmuted mx-auto" />
-            <h3 className="text-sm font-bold text-jpdark">No notifications yet</h3>
+            <h3 className="text-sm font-bold text-jpdark">
+              {pageNum > 1 ? 'No notifications on this page' : 'No notifications yet'}
+            </h3>
             <p className="text-xs text-jpmuted max-w-sm mx-auto">
-              You are all caught up! Updates regarding your courses and assessments will appear here.
+              {pageNum > 1
+                ? 'Return to an earlier page.'
+                : 'You are all caught up! Updates regarding your courses and assessments will appear here.'}
             </p>
           </div>
         )}
       </div>
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/student/notifications"
+      />
     </div>
   );
 }

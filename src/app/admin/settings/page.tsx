@@ -1,36 +1,54 @@
 import React from 'react';
-import { createClient } from '@/lib/supabase/server';
-import { updatePlatformSettings } from '@/actions/admin';
-import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Save, ShieldAlert, Sliders } from 'lucide-react';
+import { redirect } from 'next/navigation';
 import Link from 'next/link';
+import { createClient } from '@/lib/supabase/server';
+import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
+import { GeneralSettingsForm } from '@/components/admin/SettingsForms';
+import { Lock, Sliders } from 'lucide-react';
 
 export default async function AdminSettingsPage() {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    redirect('/login?redirect=/admin/settings');
+  }
+
+  const { data: callerProfile } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .single();
+
+  if (callerProfile?.role !== 'super_admin') {
+    return (
+      <div className="max-w-2xl mx-auto py-12">
+        <Card className="border border-slate-200 bg-white">
+          <CardContent className="p-8 text-center space-y-3">
+            <Lock className="h-10 w-10 text-amber-600 mx-auto" />
+            <h1 className="text-xl font-extrabold text-jpdark">Super Admin Access Required</h1>
+            <p className="text-xs sm:text-sm text-jpmuted max-w-md mx-auto">
+              Global platform configuration and maintenance controls can only be viewed and modified by a Super Administrator.
+            </p>
+            <div className="pt-2">
+              <Link href="/admin/dashboard" className="btn-primary text-xs py-2 px-5 font-bold inline-flex">
+                Back to Admin Dashboard
+              </Link>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   const { data: dbSettings } = await supabase
     .from('platform_settings')
     .select('*')
     .eq('id', 1)
     .maybeSingle();
   const settings: any = dbSettings || null;
-
-  async function handleSaveSettings(formData: FormData) {
-    'use server';
-    const academyName = formData.get('academyName') as string;
-    const supportEmail = formData.get('supportEmail') as string;
-    const supportPhone = formData.get('supportPhone') as string;
-    const maintenanceMode = formData.get('maintenanceMode') === 'on';
-
-    await updatePlatformSettings({
-      academy_name: academyName,
-      support_email: supportEmail,
-      support_phone: supportPhone,
-      maintenance_mode: maintenanceMode,
-    });
-  }
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -55,64 +73,12 @@ export default async function AdminSettingsPage() {
           <CardTitle className="text-base font-bold text-jpdark">General System Settings</CardTitle>
         </CardHeader>
         <CardContent>
-          <form action={handleSaveSettings} className="space-y-5">
-            <div className="space-y-1.5">
-              <Label htmlFor="academyName">Academy Brand Name</Label>
-              <Input
-                id="academyName"
-                name="academyName"
-                defaultValue={settings?.academy_name || 'JP Smart Solutions Academy'}
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="supportEmail">Support Email</Label>
-                <Input
-                  id="supportEmail"
-                  name="supportEmail"
-                  type="email"
-                  defaultValue={settings?.support_email || 'support@jpsmartsolutions.com'}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="supportPhone">Support Phone</Label>
-                <Input
-                  id="supportPhone"
-                  name="supportPhone"
-                  defaultValue={settings?.support_phone || '+234 906 737 4854'}
-                />
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/50 flex items-start gap-3">
-              <ShieldAlert className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
-              <div className="space-y-1 flex-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-xs text-amber-950">Maintenance Mode</span>
-                  <input
-                    type="checkbox"
-                    name="maintenanceMode"
-                    id="maintenanceMode"
-                    defaultChecked={settings?.maintenance_mode}
-                    className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
-                  />
-                </div>
-                <p className="text-[11px] text-amber-800 leading-relaxed">
-                  When enabled, non-admin visitors will see a maintenance screen.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2">
-              <Button type="submit" className="btn-primary text-xs py-2 px-6 font-bold flex items-center gap-1.5">
-                <Save className="h-4 w-4" />
-                <span>Save Platform Settings</span>
-              </Button>
-            </div>
-          </form>
+          <GeneralSettingsForm
+            academyName={settings?.academy_name || 'JP Smart Solutions Academy'}
+            supportEmail={settings?.support_email || 'support@jpsmartsolutions.com'}
+            supportPhone={settings?.support_phone || '+234 906 737 4854'}
+            maintenanceMode={Boolean(settings?.maintenance_mode)}
+          />
         </CardContent>
       </Card>
     </div>

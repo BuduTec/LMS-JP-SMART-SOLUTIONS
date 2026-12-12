@@ -1,4 +1,5 @@
 import { SITE_CONFIG } from '@/lib/constants';
+import { escapeHtml } from '@/lib/format';
 
 interface EmailPayload {
   to: string;
@@ -6,13 +7,18 @@ interface EmailPayload {
   html: string;
 }
 
+function cleanSubject(subject: string): string {
+  return (subject || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
 export async function sendEmail({ to, subject, html }: EmailPayload) {
   const apiKey = process.env.RESEND_API_KEY;
   const fromEmail = process.env.RESEND_FROM_EMAIL || 'academy@jpsmartsolutions.com';
   const fromName = process.env.RESEND_FROM_NAME || 'JP Smart Solutions Academy';
+  const safeSubject = cleanSubject(subject);
 
   if (!apiKey) {
-    console.warn(`[EMAIL LOG] RESEND_API_KEY not configured. Email to: ${to}, subject: "${subject}"`);
+    console.warn(`[EMAIL LOG] RESEND_API_KEY not configured. Email to: ${to}, subject: "${safeSubject}"`);
     return { success: true, simulated: true };
   }
 
@@ -26,7 +32,7 @@ export async function sendEmail({ to, subject, html }: EmailPayload) {
       body: JSON.stringify({
         from: `${fromName} <${fromEmail}>`,
         to: [to],
-        subject,
+        subject: safeSubject,
         html,
       }),
     });
@@ -74,7 +80,7 @@ function getEmailTemplate(contentHtml: string) {
           </div>
           <div class="footer">
             &copy; ${new Date().getFullYear()} JP SMART SOLUTIONS LTD. Port Harcourt, Rivers State, Nigeria.<br>
-            Phone: ${SITE_CONFIG.contact.phone} | <a href="${SITE_CONFIG.url}">Visit Academy</a>
+            Phone: ${escapeHtml(SITE_CONFIG.contact.phone)} | <a href="${escapeHtml(SITE_CONFIG.url)}">Visit Academy</a>
           </div>
         </div>
       </body>
@@ -83,12 +89,13 @@ function getEmailTemplate(contentHtml: string) {
 }
 
 export async function sendWelcomeEmail(to: string, name: string) {
+  const safeName = escapeHtml(name);
   const content = `
-    <h2>Welcome to JP Smart Solutions Academy, ${name}!</h2>
+    <h2>Welcome to JP Smart Solutions Academy, ${safeName}!</h2>
     <p>Thank you for creating your account. You now have access to Nigeria's specialized technical training portal for ETAP software, power system analysis, and solar PV engineering.</p>
     <p>Get started by browsing our available curricula or exploring lesson previews:</p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${SITE_CONFIG.url}/courses" class="btn">Explore Course Catalogue</a>
+      <a href="${escapeHtml(SITE_CONFIG.url)}/courses" class="btn">Explore Course Catalogue</a>
     </div>
   `;
   return await sendEmail({
@@ -99,18 +106,20 @@ export async function sendWelcomeEmail(to: string, name: string) {
 }
 
 export async function sendEnrolmentEmail(to: string, name: string, courseName: string) {
+  const safeName = escapeHtml(name);
+  const safeCourse = escapeHtml(courseName);
   const content = `
     <h2>Enrolment Confirmed!</h2>
-    <p>Dear ${name},</p>
-    <p>Your enrolment in <strong>${courseName}</strong> has been successfully processed.</p>
+    <p>Dear ${safeName},</p>
+    <p>Your enrolment in <strong>${safeCourse}</strong> has been successfully processed.</p>
     <p>You can now stream high-definition lesson masterclasses, download calculation files, and test your engineering skills.</p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${SITE_CONFIG.url}/student/dashboard" class="btn">Go to Student Portal</a>
+      <a href="${escapeHtml(SITE_CONFIG.url)}/student/dashboard" class="btn">Go to Student Portal</a>
     </div>
   `;
   return await sendEmail({
     to,
-    subject: `Enrolment Confirmed: ${courseName}`,
+    subject: `Enrolment Confirmed: ${cleanSubject(courseName)}`,
     html: getEmailTemplate(content),
   });
 }
@@ -122,18 +131,21 @@ export async function sendPaymentConfirmation(
   amount: number,
   reference: string
 ) {
+  const safeName = escapeHtml(name);
+  const safeCourse = escapeHtml(courseName);
+  const safeReference = escapeHtml(reference);
   const content = `
     <h2>Payment Receipt</h2>
-    <p>Dear ${name},</p>
-    <p>We have successfully verified your payment of <strong>NGN ${amount.toLocaleString()}</strong> for <strong>${courseName}</strong>.</p>
-    <p><strong>Transaction Reference:</strong> <code>${reference}</code></p>
+    <p>Dear ${safeName},</p>
+    <p>We have successfully verified your payment of <strong>NGN ${escapeHtml(amount.toLocaleString())}</strong> for <strong>${safeCourse}</strong>.</p>
+    <p><strong>Transaction Reference:</strong> <code>${safeReference}</code></p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${SITE_CONFIG.url}/student/dashboard" class="btn">Access Your Course</a>
+      <a href="${escapeHtml(SITE_CONFIG.url)}/student/dashboard" class="btn">Access Your Course</a>
     </div>
   `;
   return await sendEmail({
     to,
-    subject: `Payment Receipt: ${courseName} (Ref: ${reference})`,
+    subject: `Payment Receipt: ${cleanSubject(courseName)} (Ref: ${cleanSubject(reference)})`,
     html: getEmailTemplate(content),
   });
 }
@@ -145,20 +157,23 @@ export async function sendAssessmentResult(
   score: number,
   passed: boolean
 ) {
+  const safeName = escapeHtml(name);
+  const safeCourse = escapeHtml(courseName);
+  const safeScore = escapeHtml(String(score));
   const statusText = passed ? 'Passed' : 'Needs Review';
   const content = `
     <h2>Assessment Result: ${statusText}</h2>
-    <p>Dear ${name},</p>
-    <p>Your assessment submission for <strong>${courseName}</strong> has been graded.</p>
-    <p><strong>Your Final Score:</strong> ${score}%</p>
+    <p>Dear ${safeName},</p>
+    <p>Your assessment submission for <strong>${safeCourse}</strong> has been graded.</p>
+    <p><strong>Your Final Score:</strong> ${safeScore}%</p>
     <p>${passed ? 'Congratulations on mastering this module!' : 'You may review course lessons and retake the assessment.'}</p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${SITE_CONFIG.url}/student/assessments" class="btn">View Assessment Breakdown</a>
+      <a href="${escapeHtml(SITE_CONFIG.url)}/student/assessments" class="btn">View Assessment Breakdown</a>
     </div>
   `;
   return await sendEmail({
     to,
-    subject: `Assessment Result: ${courseName} - ${score}%`,
+    subject: `Assessment Result: ${cleanSubject(courseName)} - ${safeScore}%`,
     html: getEmailTemplate(content),
   });
 }

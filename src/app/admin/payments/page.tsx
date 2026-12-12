@@ -1,18 +1,35 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function AdminPaymentsPage() {
+const PAGE_SIZE = 25;
+
+interface AdminPaymentsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function AdminPaymentsPage({ searchParams }: AdminPaymentsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
-  const { data: dbPayments } = await supabase
+  const { data: dbPayments, count } = await supabase
     .from('payments')
-    .select(`
+    .select(
+      `
       *,
       student:profiles(full_name, email),
       course:courses(title)
-    `)
-    .order('created_at', { ascending: false });
+    `,
+      { count: 'exact' }
+    )
+    .order('created_at', { ascending: false })
+    .range(from, from + PAGE_SIZE - 1);
+
   const payments: any[] = dbPayments || [];
+  const totalCount = count ?? payments.length;
 
   return (
     <div className="space-y-6">
@@ -25,8 +42,12 @@ export default async function AdminPaymentsPage() {
 
       {payments.length === 0 ? (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
-          <p className="text-sm font-bold text-jpdark">No payments recorded yet</p>
-          <p className="text-xs text-jpmuted mt-1">Payments appear here once a student completes checkout.</p>
+          <p className="text-sm font-bold text-jpdark">
+            {pageNum > 1 ? 'No payments on this page' : 'No payments recorded yet'}
+          </p>
+          <p className="text-xs text-jpmuted mt-1">
+            {pageNum > 1 ? 'Return to an earlier page.' : 'Payments appear here once a student completes checkout.'}
+          </p>
         </div>
       ) : (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white">
@@ -42,7 +63,7 @@ export default async function AdminPaymentsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(payments || []).map((p: any) => (
+              {payments.map((p: any) => (
                 <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="p-4 pl-5 font-mono text-jpblue font-semibold">
                     {p.payment_reference}
@@ -77,6 +98,13 @@ export default async function AdminPaymentsPage() {
           </table>
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/payments"
+      />
     </div>
   );
 }
