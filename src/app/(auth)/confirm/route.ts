@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import type { EmailOtpType } from '@supabase/supabase-js';
 import { getSupabaseConfig } from '@/lib/supabase/server';
+import { normalizeIpAddress, writeAuditLog } from '@/lib/audit';
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
@@ -50,10 +51,16 @@ export async function GET(request: NextRequest) {
       token_hash,
     });
 
+    const clientIp = normalizeIpAddress(
+      request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip')
+    );
+    await writeAuditLog(null, 'auth.email_confirmed', 'auth', undefined,
+      { type, reason: error ? 'verify_failed' : undefined },
+      { outcome: error ? 'failure' : 'success', ip: clientIp });
     if (!error) {
       const response = NextResponse.redirect(redirectTo);
       cookiesToForward.forEach(({ name, value, options }) =>
-        response.cookies.set(name, value, options)
+        response.cookies.set(name, value, { ...options, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' ? true : options.secure })
       );
       return response;
     }

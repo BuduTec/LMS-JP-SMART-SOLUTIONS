@@ -40,7 +40,13 @@ export async function createClient() {
       },
       setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
         try {
-          cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
+          cookiesToSet.forEach(({ name, value, options }) =>
+            cookieStore.set(name, value, {
+              ...options,
+              sameSite: 'lax',
+              secure: process.env.NODE_ENV === 'production' ? true : options.secure,
+            })
+          );
         } catch {
           // setAll is called from a Server Component and cannot mutate cookies.
         }

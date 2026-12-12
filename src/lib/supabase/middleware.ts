@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
+import { isStaffEntryPathname } from '@/lib/staff-entry';
 
 // Prefixes for route groups that require a session.
 // Any unauthenticated request here is redirected to the login page.
@@ -30,6 +31,7 @@ const MAINTENANCE_BYPASS_PREFIXES = [
 
 function isMaintenanceBypass(pathname: string): boolean {
   if (MAINTENANCE_BYPASS_PATHS.includes(pathname)) return true;
+  if (isStaffEntryPathname(pathname)) return true;
   // Segment-boundary match: '/api/auth' must not bypass '/api/authXYZ'.
   return MAINTENANCE_BYPASS_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
@@ -140,7 +142,11 @@ export async function updateSession(request: NextRequest) {
         );
         supabaseResponse = nextResponse();
         cookiesToSet.forEach(({ name, value, options }) =>
-          supabaseResponse.cookies.set(name, value, options)
+          supabaseResponse.cookies.set(name, value, {
+            ...options,
+            sameSite: 'lax',
+            secure: process.env.NODE_ENV === 'production' ? true : options.secure,
+          })
         );
       },
     },

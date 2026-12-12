@@ -2,6 +2,7 @@ import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { type NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
 import { sendWelcomeEmail } from '@/lib/email';
+import { normalizeIpAddress, writeAuditLog } from '@/lib/audit';
 
 export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
@@ -9,9 +10,16 @@ export async function GET(request: NextRequest) {
   const requestedNext = requestUrl.searchParams.get('next') ?? '/student/dashboard';
   // Only allow relative paths (never protocol-relative or absolute URLs).
   const next =
-    requestedNext.startsWith('/') && !requestedNext.startsWith('//')
+    requestedNext === requestedNext.trim() &&
+    !/[\u0000-\u001f\u007f\\\s]/.test(requestedNext) &&
+    requestedNext.startsWith('/') &&
+    !requestedNext.startsWith('//') &&
+    !/^\/%(2f|5c)/i.test(requestedNext)
       ? requestedNext
       : '/student/dashboard';
+  const clientIp = normalizeIpAddress(
+    request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip')
+  );
 
   if (code) {
     // Fail-closed config (Phase 1, plan B3.11): the Supabase URL and anon
@@ -57,6 +65,9 @@ export async function GET(request: NextRequest) {
       // OAuth sign-ins bypass the email sign-up form, so make sure the user
       // has a profile row (same shape as email sign-up creates). Only insert
       // when none exists, so an existing role is never overwritten.
+      let landing = next;
+      let auditUserId: string | null = null;
+      let auditRole: string | undefined;
       try {
         const {
           data: { user },
@@ -65,9 +76,15 @@ export async function GET(request: NextRequest) {
           const admin = await createAdminClient();
           const { data: existing } = await admin
             .from('profiles')
-            .select('id')
+            .select('id, role, is_active')
             .eq('id', user.id)
             .single();
+          auditUserId = user.id;
+          auditRole = existing?.role ?? 'student';
+          if (next === '/student/dashboard') {
+            if (existing?.role === 'admin' || existing?.role === 'super_admin') landing = '/admin/dashboard';
+            else if (existing?.role === 'instructor') landing = '/instructor/dashboard';
+          }
           if (!existing) {
             const fullName =
               (user.user_metadata?.full_name as string | undefined) ||
@@ -99,14 +116,19 @@ export async function GET(request: NextRequest) {
         // Profile creation is best-effort here; the session itself is valid
         // and the student area only requires an authenticated user.
       }
-      const response = NextResponse.redirect(new URL(next, requestUrl.origin));
+      await writeAuditLog(auditUserId, 'auth.oauth_callback', 'auth', auditUserId ?? undefined,
+        { method: 'oauth', target: landing },
+        { outcome: 'success', actorRole: auditRole, ip: clientIp });
+      const response = NextResponse.redirect(new URL(landing, requestUrl.origin));
       cookiesToSetOnResponse.forEach(({ name, value, options }) =>
-        response.cookies.set(name, value, options)
+        response.cookies.set(name, value, { ...options, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' ? true : options?.secure })
       );
       return response;
     }
   }
 
-  // Return the user to an error page or login with instructions
+  await writeAuditLog(null, 'auth.oauth_callback', 'auth', undefined,
+    { method: 'oauth', reason: code ? 'exchange_failed' : 'missing_code' },
+    { outcome: 'failure', ip: clientIp });
   return NextResponse.redirect(new URL('/login?error=auth-code-error', requestUrl.origin));
 }
