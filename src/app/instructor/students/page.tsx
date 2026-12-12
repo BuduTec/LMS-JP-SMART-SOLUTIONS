@@ -1,5 +1,6 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
+import { notExpiredFilter } from '@/lib/enrolments';
 import { formatDate } from '@/lib/utils';
 
 export default async function InstructorStudentsPage() {
@@ -12,6 +13,8 @@ export default async function InstructorStudentsPage() {
       student:profiles!enrolments_student_id_fkey(full_name, email, phone),
       course:courses(title)
     `)
+    .eq('is_active', true)
+    .or(notExpiredFilter())
     .order('enrolled_at', { ascending: false });
 
   return (
