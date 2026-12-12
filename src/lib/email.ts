@@ -12,7 +12,9 @@ export type EmailTemplateName =
   | 'enrolment'
   | 'payment_confirmation'
   | 'assessment_result'
-  | 'certificate_issued';
+  | 'certificate_issued'
+  | 'admin_manual_enrolment'
+  | 'admin_payment_notification';
 
 export type SendEmailResult =
   | { success: true; id: string | null; deduplicated?: boolean }
@@ -21,7 +23,10 @@ export type SendEmailResult =
 export interface EmailDeliveryOptions {
   userId?: string | null;
   eventKey?: string;
+  replyTo?: string;
 }
+
+const ADMIN_NOTIFICATION_EMAIL = 'academy@jpsmartsolutions.com';
 
 interface EmailPayload {
   to: string;
@@ -201,6 +206,7 @@ async function deliverTrackedEmail(params: {
 
   const eventKey = params.options?.eventKey?.trim();
   const userId = params.options?.userId ?? null;
+  const replyTo = params.options?.replyTo;
 
   if (!eventKey) {
     try {
@@ -208,6 +214,7 @@ async function deliverTrackedEmail(params: {
         to: validTo,
         subject: params.subject,
         html: params.html,
+        replyTo,
       });
     } catch (err) {
       console.error(`[email] Unexpected ${params.template} send failure:`, err);
@@ -295,6 +302,7 @@ async function deliverTrackedEmail(params: {
       to: validTo,
       subject: params.subject,
       html: params.html,
+      replyTo,
       idempotencyKey: eventKey,
     });
   } catch (err) {
@@ -543,5 +551,112 @@ export async function sendCertificateIssuedEmail(
     subject: `Certificate Issued: ${cleanSubject(courseName || 'Course')} (#${cleanSubject(certificateNumber)})`,
     html: getEmailTemplate(content),
     options,
+  });
+}
+
+function formatAdminTimestamp(timestampIso?: string): string {
+  const date = timestampIso ? new Date(timestampIso) : new Date();
+  if (Number.isNaN(date.getTime())) return 'Unavailable';
+  return `${date.toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+}
+
+export async function sendAdminManualEnrolmentEmail(
+  params: {
+    studentName: string;
+    studentEmail?: string | null;
+    courseTitle: string;
+    enrolmentType: 'New Manual Enrolment' | 'Manual Reactivation';
+    timestampIso?: string;
+  },
+  options?: EmailDeliveryOptions
+): Promise<SendEmailResult> {
+  const safeStudentName = escapeHtml(params.studentName || 'Student');
+  const validStudentEmail = normalizeAndValidateEmail(params.studentEmail);
+  const safeStudentEmail = escapeHtml(validStudentEmail || 'Not provided');
+  const safeCourse = escapeHtml(params.courseTitle || 'Course');
+  const safeType = escapeHtml(params.enrolmentType);
+  const safeTimestamp = escapeHtml(formatAdminTimestamp(params.timestampIso));
+  const adminUrl = escapeHtml(buildActionUrl('/admin/enrolments'));
+
+  const content = `
+    <h2>Admin Notice: ${safeType}</h2>
+    <p>A manual course enrolment has been processed on the academy portal.</p>
+    <p>
+      <strong>Student:</strong> ${safeStudentName} (${safeStudentEmail})<br>
+      <strong>Course:</strong> ${safeCourse}<br>
+      <strong>Enrolment Type:</strong> ${safeType}<br>
+      <strong>Timestamp:</strong> ${safeTimestamp}
+    </p>
+    <div style="text-align: center; margin: 24px 0;">
+      <a href="${adminUrl}" class="btn">Open Admin Enrolments</a>
+    </div>
+  `;
+
+  return deliverTrackedEmail({
+    template: 'admin_manual_enrolment',
+    to: ADMIN_NOTIFICATION_EMAIL,
+    subject: `[Admin] ${cleanSubject(params.enrolmentType)}: ${cleanSubject(params.courseTitle || 'Course')} — ${cleanSubject(params.studentName || 'Student')}`,
+    html: getEmailTemplate(content),
+    options: {
+      ...options,
+      replyTo: validStudentEmail || SITE_CONFIG.contact.supportEmail,
+    },
+  });
+}
+
+export async function sendAdminPaymentNotificationEmail(
+  params: {
+    studentName: string;
+    studentEmail?: string | null;
+    courseTitle: string;
+    amount: number;
+    currency: string;
+    reference: string;
+    paymentId?: string;
+    timestampIso?: string;
+  },
+  options?: EmailDeliveryOptions
+): Promise<SendEmailResult> {
+  const safeStudentName = escapeHtml(params.studentName || 'Student');
+  const validStudentEmail = normalizeAndValidateEmail(params.studentEmail);
+  const safeStudentEmail = escapeHtml(validStudentEmail || 'Not provided');
+  const safeCourse = escapeHtml(params.courseTitle || 'Course');
+  const safeCurrency = escapeHtml((params.currency || 'NGN').toUpperCase());
+  const formattedAmount = escapeHtml(
+    new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(params.amount)
+  );
+  const safeReference = escapeHtml(params.reference);
+  const safePaymentId = params.paymentId ? escapeHtml(params.paymentId) : null;
+  const safeTimestamp = escapeHtml(formatAdminTimestamp(params.timestampIso));
+  const adminUrl = escapeHtml(buildActionUrl('/admin/payments'));
+
+  const content = `
+    <h2>Admin Notice: Verified Payment &amp; Enrolment</h2>
+    <p>A student payment has been verified and course enrolment is now active.</p>
+    <p>
+      <strong>Student:</strong> ${safeStudentName} (${safeStudentEmail})<br>
+      <strong>Course:</strong> ${safeCourse}<br>
+      <strong>Amount Paid:</strong> ${safeCurrency} ${formattedAmount}<br>
+      <strong>Payment Reference:</strong> <code>${safeReference}</code><br>
+      ${safePaymentId ? `<strong>Payment ID:</strong> <code>${safePaymentId}</code><br>` : ''}
+      <strong>Timestamp:</strong> ${safeTimestamp}
+    </p>
+    <div style="text-align: center; margin: 24px 0;">
+      <a href="${adminUrl}" class="btn">Open Admin Payments</a>
+    </div>
+  `;
+
+  return deliverTrackedEmail({
+    template: 'admin_payment_notification',
+    to: ADMIN_NOTIFICATION_EMAIL,
+    subject: `[Admin] Payment Verified: ${cleanSubject((params.currency || 'NGN').toUpperCase())} ${formattedAmount} — ${cleanSubject(params.courseTitle || 'Course')}`,
+    html: getEmailTemplate(content),
+    options: {
+      ...options,
+      replyTo: validStudentEmail || SITE_CONFIG.contact.supportEmail,
+    },
   });
 }
