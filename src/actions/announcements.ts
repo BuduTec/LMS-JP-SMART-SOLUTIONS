@@ -145,17 +145,17 @@ export async function publishAnnouncement(
     return { error: error?.message || 'Could not publish the announcement.' };
   }
 
-  await writeAuditLog(caller.userId, 'publish_announcement', 'announcement', announcement.id, {
+  await Promise.race([writeAuditLog(caller.userId, 'publish_announcement', 'announcement', announcement.id, {
     title,
     is_global: isGlobal,
     course_id: courseId,
     mode,
-  });
+  }), new Promise((resolve) => setTimeout(resolve, 5000))]);
 
   // Notify only when the announcement is actually visible now.
   // Drafts and scheduled items notify when they are published.
   if (publishedAt && new Date(publishedAt).getTime() <= Date.now()) {
-    await notifyForAnnouncement(announcement.id, isGlobal, courseId, title, body);
+    await Promise.race([notifyForAnnouncement(announcement.id, isGlobal, courseId, title, body), new Promise((resolve) => setTimeout(resolve, 5000))]);
   }
 
   revalidatePath('/admin/announcements');
@@ -278,12 +278,12 @@ export async function publishAnnouncementNow(announcementId: string) {
     .eq('id', announcementId);
   if (error) return { error: error.message || 'Could not publish the announcement.' };
 
-  await writeAuditLog(caller.userId, 'publish_announcement', 'announcement', announcementId, {
+  await Promise.race([writeAuditLog(caller.userId, 'publish_announcement', 'announcement', announcementId, {
     title: existing.title,
     is_global: existing.is_global,
     course_id: existing.course_id,
     mode: 'publish-now',
-  });
+  }), new Promise((resolve) => setTimeout(resolve, 5000))]);
   await notifyForAnnouncement(
     announcementId,
     existing.is_global,
