@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/server';
+import { sendCertificateIssuedEmail } from '@/lib/email';
 
 export function generateCertificateNumber(): string {
   const year = new Date().getFullYear();
@@ -220,6 +221,25 @@ export async function issueCertificate(studentId: string, courseId: string) {
     },
     { eventKey: `certificate:${certificate.id}` }
   );
+
+  const [{ data: studentProfile }, { data: course }] = await Promise.all([
+    supabase.from('profiles').select('email, full_name').eq('id', studentId).maybeSingle(),
+    supabase.from('courses').select('title').eq('id', courseId).maybeSingle(),
+  ]);
+  if (studentProfile?.email) {
+    const studentName =
+      studentProfile.full_name || studentProfile.email.split('@')[0] || 'Student';
+    const certEmailRes = await sendCertificateIssuedEmail(
+      studentProfile.email,
+      studentName,
+      course?.title || 'your course',
+      certificate.certificate_number,
+      { userId: studentId, eventKey: `certificate:${certificate.id}` }
+    );
+    if (!certEmailRes.success) {
+      console.error('[certificates] Failed to send certificate issued email:', certEmailRes.error);
+    }
+  }
 
   return { success: true, certificate, alreadyIssued: false };
 }

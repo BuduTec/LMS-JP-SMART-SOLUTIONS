@@ -4,6 +4,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { notifyUsers } from '@/lib/notifications';
 import { issueCertificate } from '@/lib/certificates';
+import { sendAssessmentResult } from '@/lib/email';
 
 // Batch 4 (12 Dec 2026, Hydrogen audit): assessment integrity.
 // - IDs validated as UUIDs before any query (a malformed id previously
@@ -338,7 +339,9 @@ export async function submitAssessment(
     .from('assessments')
     .select(`
       id,
+      title,
       course_id,
+      course:courses(title),
       pass_mark,
       is_published,
       time_limit_minutes,
@@ -439,6 +442,40 @@ export async function submitAssessment(
 
   if (!updated || updated.length === 0) {
     return { error: 'This attempt has already been submitted' };
+  }
+
+  const { data: studentProfile } = await adminSupabase
+    .from('profiles')
+    .select('email, full_name')
+    .eq('id', user.id)
+    .maybeSingle();
+  const recipientEmail = studentProfile?.email || user.email;
+  const recipientName =
+    studentProfile?.full_name ||
+    (user.user_metadata?.full_name as string | undefined) ||
+    recipientEmail?.split('@')[0] ||
+    'Student';
+  const courseTitle =
+    (assessment.course as unknown as { title?: string } | null)?.title ||
+    assessment.title ||
+    'Course Assessment';
+  if (recipientEmail) {
+    const resultEmailRes = await sendAssessmentResult(
+      recipientEmail,
+      recipientName,
+      courseTitle,
+      Math.round(scorePercentage),
+      passed,
+      {
+        userId: user.id,
+        eventKey: `assessment:${attemptId}`,
+        assessmentTitle: assessment.title || undefined,
+        resultsPath: `/student/assessments/${assessmentId}/results?attemptId=${attemptId}`,
+      }
+    );
+    if (!resultEmailRes.success) {
+      console.error('[assessment] Failed to send assessment result email:', resultEmailRes.error);
+    }
   }
 
   // If passed, record notification via the admin client (the

@@ -1,57 +1,351 @@
 import { SITE_CONFIG } from '@/lib/constants';
-import { escapeHtml } from '@/lib/format';
+import { escapeHtml, sanitizeHref } from '@/lib/format';
+import { createAdminClient } from '@/lib/supabase/server';
+
+const RESEND_API_URL = 'https://api.resend.com/emails';
+const RESEND_TIMEOUT_MS = 10_000;
+const PENDING_STALE_MS = 60_000;
+const EMAIL_RE = /^[^\s@<>,"'\\]+@[^\s@<>,"'\\]+\.[^\s@<>,"'\\]{2,}$/;
+
+export type EmailTemplateName =
+  | 'welcome'
+  | 'enrolment'
+  | 'payment_confirmation'
+  | 'assessment_result'
+  | 'certificate_issued';
+
+export type SendEmailResult =
+  | { success: true; id: string | null; deduplicated?: boolean }
+  | { success: false; error: string; status?: number };
+
+export interface EmailDeliveryOptions {
+  userId?: string | null;
+  eventKey?: string;
+}
 
 interface EmailPayload {
   to: string;
   subject: string;
   html: string;
+  replyTo?: string;
+  idempotencyKey?: string;
+}
+
+function cleanHeaderText(value: string): string {
+  return (value || '').replace(/[\r\n\x00-\x1f\x7f<>"]+/g, ' ').trim();
 }
 
 function cleanSubject(subject: string): string {
-  return (subject || '').replace(/[\r\n]+/g, ' ').trim();
+  return (subject || '').replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').trim();
 }
 
-export async function sendEmail({ to, subject, html }: EmailPayload) {
-  const apiKey = process.env.RESEND_API_KEY;
-  const fromEmail = process.env.RESEND_FROM_EMAIL || 'academy@jpsmartsolutions.com';
-  const fromName = process.env.RESEND_FROM_NAME || 'JP Smart Solutions Academy';
-  const safeSubject = cleanSubject(subject);
+export function normalizeAndValidateEmail(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 320) return null;
+  if (/[\r\n\x00-\x1f\x7f]/.test(trimmed)) return null;
+  if (!EMAIL_RE.test(trimmed)) return null;
+  return trimmed.toLowerCase();
+}
 
-  if (!apiKey) {
-    console.warn(`[EMAIL LOG] RESEND_API_KEY not configured. Email to: ${to}, subject: "${safeSubject}"`);
-    return { success: true, simulated: true };
+function sanitizeIdempotencyKey(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 256);
+  return cleaned || undefined;
+}
+
+function maskEmailForLog(email: string): string {
+  const parts = email.split('@');
+  if (parts.length !== 2) return '***';
+  const [local, domain] = parts;
+  const prefix = local.length > 2 ? `${local.slice(0, 2)}***` : '***';
+  return `${prefix}@${domain}`;
+}
+
+export async function sendEmail({
+  to,
+  subject,
+  html,
+  replyTo,
+  idempotencyKey,
+}: EmailPayload): Promise<SendEmailResult> {
+  const validTo = normalizeAndValidateEmail(to);
+  if (!validTo) {
+    console.error('[email] Rejected send attempt: invalid recipient address');
+    return { success: false, error: 'Invalid recipient email address' };
   }
 
+  const safeSubject = cleanSubject(subject);
+  if (!safeSubject) {
+    console.error('[email] Rejected send attempt: empty email subject');
+    return { success: false, error: 'Email subject is required' };
+  }
+
+  if (!html || typeof html !== 'string' || !html.trim()) {
+    console.error('[email] Rejected send attempt: empty email body');
+    return { success: false, error: 'Email HTML body is required' };
+  }
+
+  const fromEmail = normalizeAndValidateEmail(
+    process.env.RESEND_FROM_EMAIL || 'academy@jpsmartsolutions.com'
+  );
+  if (!fromEmail) {
+    console.error('[email] Invalid RESEND_FROM_EMAIL configuration');
+    return { success: false, error: 'Invalid sender email configuration' };
+  }
+  const fromName = cleanHeaderText(
+    process.env.RESEND_FROM_NAME || 'JP Smart Solutions Academy'
+  );
+
+  const validReplyTo =
+    normalizeAndValidateEmail(replyTo ?? SITE_CONFIG.contact.supportEmail) ||
+    fromEmail;
+
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey) {
+    const logFn = process.env.NODE_ENV === 'production' ? console.error : console.warn;
+    logFn(
+      `[email] RESEND_API_KEY is not configured; email not sent (to=${maskEmailForLog(validTo)}, subject="${safeSubject}")`
+    );
+    return { success: false, error: 'RESEND_API_KEY is not configured' };
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+  };
+  const safeIdem = sanitizeIdempotencyKey(idempotencyKey);
+  if (safeIdem) {
+    headers['Idempotency-Key'] = safeIdem;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
+
   try {
-    const res = await fetch('https://api.resend.com/emails', {
+    const res = await fetch(RESEND_API_URL, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
-        from: `${fromName} <${fromEmail}>`,
-        to: [to],
+        from: fromName ? `${fromName} <${fromEmail}>` : fromEmail,
+        to: [validTo],
+        reply_to: validReplyTo,
         subject: safeSubject,
         html,
       }),
+      signal: controller.signal,
     });
 
-    const data = await res.json();
-    if (!res.ok) {
-      console.error('Failed to send email via Resend:', data);
-      return { success: false, error: data };
+    const rawBody = await res.text();
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : null;
+    } catch {
+      parsed = null;
     }
 
-    return { success: true, data };
-  } catch (err: any) {
-    console.error('Email sending exception:', err);
-    return { success: false, error: err.message };
+    if (!res.ok) {
+      const apiMsg =
+        (parsed && typeof parsed.message === 'string' && parsed.message) ||
+        (parsed && typeof parsed.error === 'string' && parsed.error) ||
+        `Resend HTTP ${res.status}`;
+      console.error(
+        `[email] Resend rejected email (status=${res.status}, to=${maskEmailForLog(validTo)}, subject="${safeSubject}"): ${apiMsg}`
+      );
+      return { success: false, error: apiMsg, status: res.status };
+    }
+
+    const messageId =
+      parsed && typeof parsed.id === 'string' ? parsed.id : null;
+    return { success: true, id: messageId };
+  } catch (err: unknown) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const message = isTimeout
+      ? `Resend request timed out after ${RESEND_TIMEOUT_MS}ms`
+      : err instanceof Error
+        ? err.message
+        : 'Unexpected email delivery error';
+    console.error(
+      `[email] Delivery failed (to=${maskEmailForLog(validTo)}, subject="${safeSubject}"): ${message}`
+    );
+    return { success: false, error: message };
+  } finally {
+    clearTimeout(timeout);
   }
+}
+
+function isMissingTableOrConfigError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  if (
+    error.code === '42P01' ||
+    error.code === 'PGRST205' ||
+    error.code === 'SUPABASE_NOT_CONFIGURED'
+  ) {
+    return true;
+  }
+  return Boolean(error.message && error.message.includes('email_deliveries'));
+}
+
+async function deliverTrackedEmail(params: {
+  template: EmailTemplateName;
+  to: string;
+  subject: string;
+  html: string;
+  options?: EmailDeliveryOptions;
+}): Promise<SendEmailResult> {
+  const validTo = normalizeAndValidateEmail(params.to);
+  if (!validTo) {
+    console.error(`[email] Skipped ${params.template}: invalid recipient email`);
+    return { success: false, error: 'Invalid recipient email address' };
+  }
+
+  const eventKey = params.options?.eventKey?.trim();
+  const userId = params.options?.userId ?? null;
+
+  if (!eventKey) {
+    try {
+      return await sendEmail({
+        to: validTo,
+        subject: params.subject,
+        html: params.html,
+      });
+    } catch (err) {
+      console.error(`[email] Unexpected ${params.template} send failure:`, err);
+      return { success: false, error: 'Unexpected email delivery error' };
+    }
+  }
+
+  let deliveryRowId: string | null = null;
+  let adminSupabase: Awaited<ReturnType<typeof createAdminClient>> | null = null;
+
+  try {
+    adminSupabase = await createAdminClient();
+    const { data: inserted, error: insertError } = await adminSupabase
+      .from('email_deliveries')
+      .insert({
+        event_key: eventKey,
+        user_id: userId,
+        recipient_email: validTo,
+        template: params.template,
+        status: 'pending',
+        attempts: 1,
+      })
+      .select('id')
+      .single();
+
+    if (!insertError && inserted?.id) {
+      deliveryRowId = inserted.id;
+    } else if (insertError?.code === '23505') {
+      const { data: existing } = await adminSupabase
+        .from('email_deliveries')
+        .select('id, status, attempts, updated_at')
+        .eq('event_key', eventKey)
+        .maybeSingle();
+
+      if (existing) {
+        if (existing.status === 'sent') {
+          return { success: true, id: null, deduplicated: true };
+        }
+
+        const updatedMs = new Date(existing.updated_at).getTime();
+        const isFreshPending =
+          existing.status === 'pending' &&
+          Number.isFinite(updatedMs) &&
+          Date.now() - updatedMs < PENDING_STALE_MS;
+
+        if (isFreshPending) {
+          return { success: true, id: null, deduplicated: true };
+        }
+
+        const { data: claimedRetry } = await adminSupabase
+          .from('email_deliveries')
+          .update({
+            status: 'pending',
+            attempts: (existing.attempts || 1) + 1,
+            error_message: null,
+            recipient_email: validTo,
+          })
+          .eq('id', existing.id)
+          .eq('status', existing.status)
+          .eq('attempts', existing.attempts)
+          .select('id')
+          .maybeSingle();
+
+        if (!claimedRetry) {
+          return { success: true, id: null, deduplicated: true };
+        }
+        deliveryRowId = claimedRetry.id;
+      }
+    } else if (isMissingTableOrConfigError(insertError)) {
+      console.warn(
+        `[email] email_deliveries table unavailable for ${params.template}; sending with Resend Idempotency-Key`
+      );
+    } else if (insertError) {
+      console.warn(
+        `[email] Could not record email_deliveries row (${insertError.message}); proceeding with send`
+      );
+    }
+  } catch (err) {
+    console.warn('[email] Failed to check email_deliveries dedup; proceeding with send:', err);
+  }
+
+  let result: SendEmailResult;
+  try {
+    result = await sendEmail({
+      to: validTo,
+      subject: params.subject,
+      html: params.html,
+      idempotencyKey: eventKey,
+    });
+  } catch (err) {
+    console.error(`[email] Unexpected ${params.template} send failure:`, err);
+    result = { success: false, error: 'Unexpected email delivery error' };
+  }
+
+  if (deliveryRowId && adminSupabase) {
+    try {
+      if (result.success) {
+        await adminSupabase
+          .from('email_deliveries')
+          .update({
+            status: 'sent',
+            provider_id: result.id,
+            error_message: null,
+          })
+          .eq('id', deliveryRowId);
+      } else {
+        await adminSupabase
+          .from('email_deliveries')
+          .update({
+            status: 'failed',
+            error_message: result.error.slice(0, 500),
+          })
+          .eq('id', deliveryRowId);
+      }
+    } catch (updateErr) {
+      console.error('[email] Failed to update email_deliveries status:', updateErr);
+    }
+  }
+
+  return result;
+}
+
+function getBaseUrl(): string {
+  const configured = SITE_CONFIG.url?.trim();
+  return configured ? configured.replace(/\/+$/, '') : 'https://academy.jpsmartsolutions.com';
+}
+
+function buildActionUrl(path: string): string {
+  const safePath = sanitizeHref(path) || '/';
+  if (safePath.startsWith('http://') || safePath.startsWith('https://')) {
+    return safePath;
+  }
+  return `${getBaseUrl()}${safePath}`;
 }
 
 // Brand styled email wrapper
 function getEmailTemplate(contentHtml: string) {
+  const baseUrl = escapeHtml(getBaseUrl());
   return `
     <!DOCTYPE html>
     <html>
@@ -80,7 +374,7 @@ function getEmailTemplate(contentHtml: string) {
           </div>
           <div class="footer">
             &copy; ${new Date().getFullYear()} JP SMART SOLUTIONS LTD. Port Harcourt, Rivers State, Nigeria.<br>
-            Phone: ${escapeHtml(SITE_CONFIG.contact.phone)} | <a href="${escapeHtml(SITE_CONFIG.url)}">Visit Academy</a>
+            Support: <a href="mailto:${escapeHtml(SITE_CONFIG.contact.supportEmail)}">${escapeHtml(SITE_CONFIG.contact.supportEmail)}</a> | Phone: ${escapeHtml(SITE_CONFIG.contact.phone)} | <a href="${baseUrl}">Visit Academy</a>
           </div>
         </div>
       </body>
@@ -88,39 +382,58 @@ function getEmailTemplate(contentHtml: string) {
   `;
 }
 
-export async function sendWelcomeEmail(to: string, name: string) {
-  const safeName = escapeHtml(name);
+export async function sendWelcomeEmail(
+  to: string,
+  name: string,
+  options?: EmailDeliveryOptions
+): Promise<SendEmailResult> {
+  const safeName = escapeHtml(name || 'Engineer');
+  const coursesUrl = escapeHtml(buildActionUrl('/courses'));
   const content = `
     <h2>Welcome to JP Smart Solutions Academy, ${safeName}!</h2>
     <p>Thank you for creating your account. You now have access to Nigeria's specialized technical training portal for ETAP software, power system analysis, and solar PV engineering.</p>
     <p>Get started by browsing our available curricula or exploring lesson previews:</p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${escapeHtml(SITE_CONFIG.url)}/courses" class="btn">Explore Course Catalogue</a>
+      <a href="${coursesUrl}" class="btn">Explore Course Catalogue</a>
     </div>
   `;
-  return await sendEmail({
+  return deliverTrackedEmail({
+    template: 'welcome',
     to,
     subject: 'Welcome to JP Smart Solutions Academy',
     html: getEmailTemplate(content),
+    options,
   });
 }
 
-export async function sendEnrolmentEmail(to: string, name: string, courseName: string) {
-  const safeName = escapeHtml(name);
-  const safeCourse = escapeHtml(courseName);
+export async function sendEnrolmentEmail(
+  to: string,
+  name: string,
+  courseName: string,
+  options?: EmailDeliveryOptions & { courseId?: string }
+): Promise<SendEmailResult> {
+  const safeName = escapeHtml(name || 'Student');
+  const safeCourse = escapeHtml(courseName || 'your course');
+  const targetPath =
+    options?.courseId && /^[0-9a-f-]{36}$/i.test(options.courseId)
+      ? `/student/courses/${options.courseId}`
+      : '/student/dashboard';
+  const portalUrl = escapeHtml(buildActionUrl(targetPath));
   const content = `
     <h2>Enrolment Confirmed!</h2>
     <p>Dear ${safeName},</p>
-    <p>Your enrolment in <strong>${safeCourse}</strong> has been successfully processed.</p>
-    <p>You can now stream high-definition lesson masterclasses, download calculation files, and test your engineering skills.</p>
+    <p>Your enrolment in <strong>${safeCourse}</strong> has been successfully activated.</p>
+    <p>You can now access high-definition lesson masterclasses, download calculation files, and test your engineering skills.</p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${escapeHtml(SITE_CONFIG.url)}/student/dashboard" class="btn">Go to Student Portal</a>
+      <a href="${portalUrl}" class="btn">Open Your Course</a>
     </div>
   `;
-  return await sendEmail({
+  return deliverTrackedEmail({
+    template: 'enrolment',
     to,
-    subject: `Enrolment Confirmed: ${cleanSubject(courseName)}`,
+    subject: `Enrolment Confirmed: ${cleanSubject(courseName || 'Course')}`,
     html: getEmailTemplate(content),
+    options,
   });
 }
 
@@ -129,24 +442,36 @@ export async function sendPaymentConfirmation(
   name: string,
   courseName: string,
   amount: number,
-  reference: string
-) {
-  const safeName = escapeHtml(name);
-  const safeCourse = escapeHtml(courseName);
+  reference: string,
+  currency: string = 'NGN',
+  options?: EmailDeliveryOptions
+): Promise<SendEmailResult> {
+  const safeName = escapeHtml(name || 'Student');
+  const safeCourse = escapeHtml(courseName || 'your course');
   const safeReference = escapeHtml(reference);
+  const safeCurrency = escapeHtml((currency || 'NGN').toUpperCase());
+  const formattedAmount = escapeHtml(
+    new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(amount)
+  );
+  const dashboardUrl = escapeHtml(buildActionUrl('/student/dashboard'));
   const content = `
     <h2>Payment Receipt</h2>
     <p>Dear ${safeName},</p>
-    <p>We have successfully verified your payment of <strong>NGN ${escapeHtml(amount.toLocaleString())}</strong> for <strong>${safeCourse}</strong>.</p>
+    <p>We have successfully verified your payment of <strong>${safeCurrency} ${formattedAmount}</strong> for <strong>${safeCourse}</strong>.</p>
     <p><strong>Transaction Reference:</strong> <code>${safeReference}</code></p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${escapeHtml(SITE_CONFIG.url)}/student/dashboard" class="btn">Access Your Course</a>
+      <a href="${dashboardUrl}" class="btn">Access Your Course</a>
     </div>
   `;
-  return await sendEmail({
+  return deliverTrackedEmail({
+    template: 'payment_confirmation',
     to,
-    subject: `Payment Receipt: ${cleanSubject(courseName)} (Ref: ${cleanSubject(reference)})`,
+    subject: `Payment Receipt: ${cleanSubject(courseName || 'Course')} (Ref: ${cleanSubject(reference)})`,
     html: getEmailTemplate(content),
+    options,
   });
 }
 
@@ -155,25 +480,68 @@ export async function sendAssessmentResult(
   name: string,
   courseName: string,
   score: number,
-  passed: boolean
-) {
-  const safeName = escapeHtml(name);
-  const safeCourse = escapeHtml(courseName);
+  passed: boolean,
+  options?: EmailDeliveryOptions & { assessmentTitle?: string; resultsPath?: string }
+): Promise<SendEmailResult> {
+  const safeName = escapeHtml(name || 'Student');
+  const safeCourse = escapeHtml(courseName || 'Course Assessment');
+  const safeAssessmentTitle = options?.assessmentTitle
+    ? escapeHtml(options.assessmentTitle)
+    : null;
   const safeScore = escapeHtml(String(score));
   const statusText = passed ? 'Passed' : 'Needs Review';
+  const resultsUrl = escapeHtml(
+    buildActionUrl(options?.resultsPath || '/student/assessments')
+  );
+  const labelHtml = safeAssessmentTitle
+    ? `<strong>${safeAssessmentTitle}</strong> (${safeCourse})`
+    : `<strong>${safeCourse}</strong>`;
   const content = `
     <h2>Assessment Result: ${statusText}</h2>
     <p>Dear ${safeName},</p>
-    <p>Your assessment submission for <strong>${safeCourse}</strong> has been graded.</p>
+    <p>Your assessment submission for ${labelHtml} has been graded.</p>
     <p><strong>Your Final Score:</strong> ${safeScore}%</p>
-    <p>${passed ? 'Congratulations on mastering this module!' : 'You may review course lessons and retake the assessment.'}</p>
+    <p>${passed ? 'Congratulations on mastering this assessment!' : 'You may review the course lessons and retake the assessment when ready.'}</p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${escapeHtml(SITE_CONFIG.url)}/student/assessments" class="btn">View Assessment Breakdown</a>
+      <a href="${resultsUrl}" class="btn">View Assessment Breakdown</a>
     </div>
   `;
-  return await sendEmail({
+  return deliverTrackedEmail({
+    template: 'assessment_result',
     to,
-    subject: `Assessment Result: ${cleanSubject(courseName)} - ${safeScore}%`,
+    subject: `Assessment Result: ${cleanSubject(options?.assessmentTitle || courseName || 'Assessment')} - ${safeScore}%`,
     html: getEmailTemplate(content),
+    options,
+  });
+}
+
+export async function sendCertificateIssuedEmail(
+  to: string,
+  name: string,
+  courseName: string,
+  certificateNumber: string,
+  options?: EmailDeliveryOptions
+): Promise<SendEmailResult> {
+  const safeName = escapeHtml(name || 'Student');
+  const safeCourse = escapeHtml(courseName || 'your course');
+  const safeCertNumber = escapeHtml(certificateNumber);
+  const verifyUrl = escapeHtml(
+    buildActionUrl(`/certificates/verify/${encodeURIComponent(certificateNumber)}`)
+  );
+  const content = `
+    <h2>Certificate Issued!</h2>
+    <p>Dear ${safeName},</p>
+    <p>Congratulations on completing <strong>${safeCourse}</strong> and meeting all assessment requirements.</p>
+    <p>Your verified certificate has been issued with credential number <code>${safeCertNumber}</code>.</p>
+    <div style="text-align: center; margin: 24px 0;">
+      <a href="${verifyUrl}" class="btn">View Verified Certificate</a>
+    </div>
+  `;
+  return deliverTrackedEmail({
+    template: 'certificate_issued',
+    to,
+    subject: `Certificate Issued: ${cleanSubject(courseName || 'Course')} (#${cleanSubject(certificateNumber)})`,
+    html: getEmailTemplate(content),
+    options,
   });
 }

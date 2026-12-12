@@ -6,6 +6,7 @@ import { resolveCoursePrice, isCourseCurrency } from '@/lib/course-prices';
 import { logPaymentEvent } from '@/lib/payment-audit';
 import { notifyUsers } from '@/lib/notifications';
 import { incrementDiscountCodeUse } from '@/actions/discount';
+import { sendEnrolmentEmail, sendPaymentConfirmation } from '@/lib/email';
 
 type AdminClient = Awaited<ReturnType<typeof createAdminClient>>;
 
@@ -262,6 +263,38 @@ export async function POST(request: NextRequest) {
         },
         { eventKey: `payment:${payment.id}:confirmed` }
       );
+
+      const { data: studentProfile } = await supabase
+        .from('profiles')
+        .select('email, full_name')
+        .eq('id', payment.student_id)
+        .maybeSingle();
+      if (studentProfile?.email) {
+        const studentName =
+          studentProfile.full_name || studentProfile.email.split('@')[0] || 'Student';
+        const [receiptRes, enrolEmailRes] = await Promise.all([
+          sendPaymentConfirmation(
+            studentProfile.email,
+            studentName,
+            courseTitle,
+            Number(payment.amount),
+            reference,
+            payment.currency,
+            { userId: payment.student_id, eventKey: `payment:${payment.id}` }
+          ),
+          sendEnrolmentEmail(studentProfile.email, studentName, courseTitle, {
+            userId: payment.student_id,
+            courseId: payment.course_id,
+            eventKey: `enrolment:payment:${payment.id}`,
+          }),
+        ]);
+        if (!receiptRes.success) {
+          console.error('[webhook] Failed to send payment receipt email:', receiptRes.error);
+        }
+        if (!enrolEmailRes.success) {
+          console.error('[webhook] Failed to send enrolment email:', enrolEmailRes.error);
+        }
+      }
 
       await logPaymentEvent({
         event: 'webhook_fulfilled',

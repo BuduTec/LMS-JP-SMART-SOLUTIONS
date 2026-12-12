@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation';
 import { generateSlug } from '@/lib/utils';
 import { requireRole, requireCourseAccess } from '@/lib/roles';
 import { writeAuditLog } from '@/lib/audit';
+import { sendEnrolmentEmail } from '@/lib/email';
 
 /**
  * Admin actions (Academy 2.0 Phase 1).
@@ -553,15 +554,31 @@ export async function createManualEnrolment(
     // A revoked enrolment is reactivated instead of erroring (security
     // fix, 11 Dec 2026): revocation is reversible by an admin, so a
     // refunded student who re-pays can be restored without a new row.
-    const { error: reactivateError } = await supabase
+    const { data: reactivatedRow, error: reactivateError } = await supabase
       .from('enrolments')
       .update({
         is_active: true,
         notes: notes || 'Manual administrative enrolment (reactivated)',
       })
-      .eq('id', existing.id);
+      .eq('id', existing.id)
+      .eq('is_active', false)
+      .select('id')
+      .maybeSingle();
     if (reactivateError) {
       return { error: reactivateError.message || 'Could not reactivate the enrolment' };
+    }
+    if (!reactivatedRow) {
+      return { error: `${studentName} is already enrolled in "${course.title}".` };
+    }
+    if (student.email) {
+      const emailRes = await sendEnrolmentEmail(student.email, studentName, course.title, {
+        userId: studentId,
+        courseId,
+        eventKey: `enrolment:manual:${existing.id}:reactivated:${new Date().toISOString()}`,
+      });
+      if (!emailRes.success) {
+        console.error('[admin] Failed to send reactivation enrolment email:', emailRes.error);
+      }
     }
     revalidatePath('/admin/enrolments');
     revalidatePath('/admin/students');
@@ -569,22 +586,37 @@ export async function createManualEnrolment(
     return { success: `Reactivated ${studentName}'s enrolment in "${course.title}".` };
   }
 
-  const { error } = await supabase.from('enrolments').insert({
-    student_id: studentId,
-    course_id: courseId,
-    enrolled_by: user?.id,
-    notes: notes || 'Manual administrative enrolment',
-    is_active: true,
-    enrolled_at: new Date().toISOString(),
-  });
+  const { data: insertedEnrolment, error } = await supabase
+    .from('enrolments')
+    .insert({
+      student_id: studentId,
+      course_id: courseId,
+      enrolled_by: user?.id,
+      notes: notes || 'Manual administrative enrolment',
+      is_active: true,
+      enrolled_at: new Date().toISOString(),
+    })
+    .select('id')
+    .single();
 
-  if (error) {
+  if (error || !insertedEnrolment) {
     // Race with a simultaneous grant of the same seat: the unique
     // (student_id, course_id) constraint rejects the second insert.
-    if (error.code === '23505') {
+    if (error?.code === '23505') {
       return { error: `${studentName} is already enrolled in "${course.title}".` };
     }
-    return { error: error.message || 'Could not create the enrolment' };
+    return { error: error?.message || 'Could not create the enrolment' };
+  }
+
+  if (student.email) {
+    const emailRes = await sendEnrolmentEmail(student.email, studentName, course.title, {
+      userId: studentId,
+      courseId,
+      eventKey: `enrolment:manual:${insertedEnrolment.id}`,
+    });
+    if (!emailRes.success) {
+      console.error('[admin] Failed to send manual enrolment email:', emailRes.error);
+    }
   }
 
   revalidatePath('/admin/enrolments');
