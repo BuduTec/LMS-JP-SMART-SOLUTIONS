@@ -7,7 +7,11 @@ import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { logPaymentEvent } from '@/lib/payment-audit';
 import { notifyUsers } from '@/lib/notifications';
-import { sendEnrolmentEmail, sendPaymentConfirmation } from '@/lib/email';
+import {
+  sendAdminPaymentNotificationEmail,
+  sendEnrolmentEmail,
+  sendPaymentConfirmation,
+} from '@/lib/email';
 import {
   resolveCoursePrice,
   isCourseCurrency,
@@ -661,32 +665,58 @@ export async function verifyPayment(reference: string) {
     .select('email, full_name')
     .eq('id', payment.student_id)
     .maybeSingle();
-  if (studentProfile?.email) {
-    const studentName =
-      studentProfile.full_name || studentProfile.email.split('@')[0] || 'Student';
-    const [receiptRes, enrolEmailRes] = await Promise.all([
+  const studentEmail = studentProfile?.email ?? null;
+  const studentName =
+    studentProfile?.full_name || studentEmail?.split('@')[0] || 'Student';
+  const emailTasks: Promise<unknown>[] = [
+    sendAdminPaymentNotificationEmail(
+      {
+        studentName,
+        studentEmail,
+        courseTitle,
+        amount: Number(payment.amount),
+        currency: payment.currency,
+        reference,
+        paymentId: payment.id,
+        timestampIso: new Date().toISOString(),
+      },
+      {
+        userId: payment.student_id,
+        eventKey: `admin:payment:${payment.id}`,
+      }
+    ).then((res) => {
+      if (!res.success) {
+        console.error('[payment] Failed to send admin payment email:', res.error);
+      }
+    }),
+  ];
+  if (studentEmail) {
+    emailTasks.push(
       sendPaymentConfirmation(
-        studentProfile.email,
+        studentEmail,
         studentName,
         courseTitle,
         Number(payment.amount),
         reference,
         payment.currency,
         { userId: payment.student_id, eventKey: `payment:${payment.id}` }
-      ),
-      sendEnrolmentEmail(studentProfile.email, studentName, courseTitle, {
+      ).then((receiptRes) => {
+        if (!receiptRes.success) {
+          console.error('[payment] Failed to send payment receipt email:', receiptRes.error);
+        }
+      }),
+      sendEnrolmentEmail(studentEmail, studentName, courseTitle, {
         userId: payment.student_id,
         courseId: payment.course_id,
         eventKey: `enrolment:payment:${payment.id}`,
-      }),
-    ]);
-    if (!receiptRes.success) {
-      console.error('[payment] Failed to send payment receipt email:', receiptRes.error);
-    }
-    if (!enrolEmailRes.success) {
-      console.error('[payment] Failed to send enrolment email:', enrolEmailRes.error);
-    }
+      }).then((enrolEmailRes) => {
+        if (!enrolEmailRes.success) {
+          console.error('[payment] Failed to send enrolment email:', enrolEmailRes.error);
+        }
+      })
+    );
   }
+  await Promise.all(emailTasks);
 
   revalidatePath('/student/courses');
   revalidatePath(`/courses/${payment.course_id}`);
