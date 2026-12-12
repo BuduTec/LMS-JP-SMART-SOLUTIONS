@@ -1,5 +1,6 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
+import { notExpiredFilter } from '@/lib/enrolments';
 import { formatDate } from '@/lib/utils';
 
 export default async function InstructorStudentsPage() {
@@ -8,10 +9,9 @@ export default async function InstructorStudentsPage() {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // Only students actively enrolled in this instructor's own courses.
-  // Note (Batch 3): this runs through the user client, so current RLS
-  // policies may return no rows even when enrolments exist; that is a
-  // known RLS gap to fix separately, not a reason to widen this query.
+  // Only students actively enrolled (and not expired) in this
+  // instructor's own courses. The RLS hardening migration grants
+  // instructors SELECT on exactly those enrolments/profiles.
   const { data: ownCourses } = user
     ? await supabase.from('courses').select('id').eq('instructor_id', user.id)
     : { data: [] as { id: string }[] };
@@ -27,6 +27,7 @@ export default async function InstructorStudentsPage() {
         `)
         .in('course_id', ownCourseIds)
         .eq('is_active', true)
+        .or(notExpiredFilter())
         .order('enrolled_at', { ascending: false })
     : { data: [] as any[] };
 
