@@ -3,13 +3,17 @@
 import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { notifyUsers } from '@/lib/notifications';
-import { notExpiredFilter } from '@/lib/enrolments';
 
 // Batch 4 (12 Dec 2026, Hydrogen audit): assessment integrity.
 // - IDs validated as UUIDs before any query (a malformed id previously
 //   surfaced as a PostgREST 22P02 error string to the student).
 // - One access gate for start/take/submit: active profile, published
 //   assessment, and (for non-staff) an active, unexpired enrolment.
+//   Admin/super_admin are exempt; an instructor is exempt only for
+//   their own course (courses.instructor_id = caller). On submit, an
+//   enrolment that expired mid-attempt still allows submission when
+//   the attempt started before expiry and is within the server
+//   deadline (+grace) — start/take still require unexpired enrolment.
 // - startAttempt resumes an in-progress attempt instead of minting a
 //   new one on every page load (which burned max_attempts), and
 //   finalizes an expired in-progress attempt before starting fresh.
@@ -30,14 +34,23 @@ function deadlineFor(startedAt: string, timeLimitMinutes: number | null): Date |
 }
 
 /**
- * Shared access gate. Staff (admin/super_admin/instructor) are exempt
- * from the enrolment and published checks, as before; every caller
- * must have an active profile. Returns an error string or null.
+ * Shared access gate. Admin/super_admin are exempt from the enrolment
+ * and published checks, as before; an instructor is exempt only when
+ * they are the course's instructor. Every caller must have an active
+ * profile. `attemptStartedAt` is passed only by submitAssessment: an
+ * enrolment that expired after that attempt started does not block
+ * submission while the attempt is within its server deadline (+grace).
+ * Returns an error string or null.
  */
 async function verifyAssessmentAccess(
   supabase: SupabaseClient,
   userId: string,
-  assessment: { course_id: string; is_published: boolean }
+  assessment: {
+    course_id: string;
+    is_published: boolean;
+    time_limit_minutes?: number | null;
+  },
+  options?: { attemptStartedAt?: string }
 ): Promise<string | null> {
   const { data: profile } = await supabase
     .from('profiles')
@@ -47,24 +60,45 @@ async function verifyAssessmentAccess(
   if (!profile || profile.is_active !== true) {
     return 'Your account is not active. Contact the academy for help.';
   }
-  const isStaff =
-    profile.role === 'admin' ||
-    profile.role === 'super_admin' ||
-    profile.role === 'instructor';
-  if (isStaff) return null;
+  if (profile.role === 'admin' || profile.role === 'super_admin') return null;
+
+  if (profile.role === 'instructor') {
+    const { data: course } = await supabase
+      .from('courses')
+      .select('instructor_id')
+      .eq('id', assessment.course_id)
+      .maybeSingle();
+    if (course?.instructor_id === userId) return null;
+    // Not their course: fall through to the student checks below.
+  }
 
   if (!assessment.is_published) return 'Assessment not found';
 
   const { data: enrolment } = await supabase
     .from('enrolments')
-    .select('id')
+    .select('id, expires_at')
     .eq('student_id', userId)
     .eq('course_id', assessment.course_id)
     .eq('is_active', true)
-    .or(notExpiredFilter())
     .maybeSingle();
   if (!enrolment) {
     return 'An active enrolment is required to take this assessment';
+  }
+  if (enrolment.expires_at && new Date(enrolment.expires_at).getTime() <= Date.now()) {
+    // Expired. Submit-only exception: the attempt began while the
+    // enrolment was still valid and is inside its deadline (+grace).
+    const startedAt = options?.attemptStartedAt;
+    const deadline = startedAt
+      ? deadlineFor(startedAt, assessment.time_limit_minutes ?? null)
+      : null;
+    const withinDeadline =
+      !!startedAt && (!deadline || Date.now() <= deadline.getTime() + DEADLINE_GRACE_MS);
+    const startedBeforeExpiry =
+      !!startedAt &&
+      new Date(startedAt).getTime() < new Date(enrolment.expires_at).getTime();
+    if (!withinDeadline || !startedBeforeExpiry) {
+      return 'An active enrolment is required to take this assessment';
+    }
   }
   return null;
 }
@@ -116,7 +150,7 @@ export async function startAttempt(assessmentId: string) {
         resumed: true,
       };
     }
-    await adminSupabase
+    const { error: finalizeError } = await adminSupabase
       .from('assessment_attempts')
       .update({
         score: 0,
@@ -126,6 +160,14 @@ export async function startAttempt(assessmentId: string) {
       })
       .eq('id', inProgress.id)
       .is('submitted_at', null);
+    if (finalizeError) {
+      // Do not fall through to the insert: the stale in-progress row
+      // would trip the one-in-progress index and surface as a
+      // confusing 23505/resume of an expired attempt.
+      return {
+        error: 'Could not close your expired attempt. Please try again or contact the academy.',
+      };
+    }
   }
 
   // Check attempt limit (all attempts, including finalized-expired).
@@ -311,9 +353,12 @@ export async function submitAssessment(
   if (!assessment) return { error: 'Assessment not found' };
 
   // Same gate as start/take: active profile, published, current
-  // enrolment for non-staff — an enrolment expiring mid-attempt or an
-  // unpublished assessment cannot be submitted into a pass.
-  const accessError = await verifyAssessmentAccess(supabase, user.id, assessment);
+  // enrolment for non-staff — except an enrolment expiring
+  // mid-attempt does not block submission of an attempt that started
+  // before expiry and is within its server deadline (+grace).
+  const accessError = await verifyAssessmentAccess(supabase, user.id, assessment, {
+    attemptStartedAt: attempt.started_at,
+  });
   if (accessError) return { error: accessError };
 
   // Server-side deadline: started_at + time_limit_minutes (+60s grace
