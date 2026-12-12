@@ -16,6 +16,8 @@ import { markLessonComplete } from '@/actions/student';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { notExpiredFilter } from '@/lib/enrolments';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 interface LessonViewerPageProps {
   params: Promise<{
     courseId: string;
@@ -33,12 +35,16 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
 
   if (!user) redirect('/login');
 
-  // The URL id may be a UUID or a slug; resolve the real course id first.
-  const { data: courseRow } = await supabase
-    .from('courses')
-    .select('id')
-    .or(`id.eq.${courseId},slug.eq.${courseId}`)
-    .maybeSingle();
+  // The URL id may be a UUID or a slug; resolve the real course id
+  // first. Branch on the shape: mixing id.eq.<slug> into an .or()
+  // filter makes Postgres reject the query (22P02 invalid uuid),
+  // 404ing slug URLs (Hydrogen audit, 12 Dec 2026).
+  const courseQuery = supabase.from('courses').select('id');
+  const { data: courseRow } = await (
+    UUID_RE.test(courseId)
+      ? courseQuery.eq('id', courseId)
+      : courseQuery.eq('slug', courseId)
+  ).maybeSingle();
   if (!courseRow) notFound();
   const resolvedCourseId = courseRow.id as string;
 
