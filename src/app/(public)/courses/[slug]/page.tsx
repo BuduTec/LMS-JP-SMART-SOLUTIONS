@@ -119,6 +119,12 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
   // Per-currency prices (migration 20261210000001): show both when the
   // admin set both, otherwise the single price as before.
   const prices = getCoursePrices(course);
+  // Enrolment is only offered for a published, priced course. A
+  // coming_soon (or otherwise unpublished) course, or one with no price
+  // set yet, shows an honest disabled label instead of a checkout link
+  // (Hydrogen audit, 12 Dec 2026).
+  const hasPrice = prices.USD !== undefined || prices.NGN !== undefined;
+  const canEnrol = course.status === 'published' && hasPrice;
   const priceLabel =
     prices.USD !== undefined && prices.NGN !== undefined
       ? `${formatCurrency(prices.USD, 'USD')} · ${formatCurrency(prices.NGN, 'NGN')}`
@@ -323,13 +329,27 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
                 </p>
               </div>
 
-              <Link
-                href={`/checkout/${course.id}`}
-                className="btn-primary w-full text-center flex items-center justify-center gap-2 py-3.5 font-bold shadow-lg"
-              >
-                <span>Enrol Now</span>
-                <ArrowRight className="h-4 w-4" />
-              </Link>
+              {canEnrol ? (
+                <Link
+                  href={`/checkout/${course.id}`}
+                  className="btn-primary w-full text-center flex items-center justify-center gap-2 py-3.5 font-bold shadow-lg"
+                >
+                  <span>Enrol Now</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  className="btn-primary w-full text-center flex items-center justify-center gap-2 py-3.5 font-bold shadow-lg opacity-60 cursor-not-allowed"
+                >
+                  <span>
+                    {course.status === 'coming_soon'
+                      ? 'Coming soon'
+                      : 'Enrolment unavailable'}
+                  </span>
+                </button>
+              )}
 
               <div className="space-y-3 pt-4 border-t border-[#E1EBF5] text-xs text-jpdark/80">
                 <div className="flex items-center gap-2">

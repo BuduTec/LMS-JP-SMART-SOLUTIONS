@@ -16,6 +16,8 @@ import {
 import { Progress } from '@/components/ui/progress';
 import { notExpiredFilter } from '@/lib/enrolments';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 interface StudentCoursePageProps {
   params: Promise<{
     courseId: string;
@@ -34,8 +36,11 @@ export default async function StudentCourseOverviewPage({
 
   if (!user) redirect('/login');
 
-  // Fetch course structure. The URL id may be a UUID or a slug.
-  const { data: courseData } = await supabase
+  // Fetch course structure. The URL id may be a UUID or a slug. Branch
+  // on the shape: mixing id.eq.<slug> into an .or() filter makes
+  // Postgres reject the query (22P02 invalid uuid), 404ing slug URLs
+  // (Hydrogen audit, 12 Dec 2026).
+  const courseQuery = supabase
     .from('courses')
     .select(`
       *,
@@ -59,9 +64,12 @@ export default async function StudentCourseOverviewPage({
           )
         )
       )
-    `)
-    .or(`id.eq.${courseId},slug.eq.${courseId}`)
-    .maybeSingle();
+    `);
+  const { data: courseData } = await (
+    UUID_RE.test(courseId)
+      ? courseQuery.eq('id', courseId)
+      : courseQuery.eq('slug', courseId)
+  ).maybeSingle();
 
   if (!courseData) notFound();
   const course = courseData as unknown as Course;

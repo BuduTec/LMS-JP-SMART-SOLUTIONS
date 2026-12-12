@@ -72,7 +72,7 @@ function buildContentSecurityPolicy(nonce: string): string {
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
     "connect-src 'self' https://wloxgtyqwktyksgqiitu.supabase.co https://api.paystack.co",
-    "frame-src 'self' https://iframe.videodelivery.net https://checkout.paystack.com",
+    "frame-src 'self' https://www.youtube-nocookie.com https://iframe.videodelivery.net https://checkout.paystack.com",
     "media-src 'self' https://videodelivery.net https://*.cloudflarestream.com",
     "object-src 'none'",
     "base-uri 'self'",
