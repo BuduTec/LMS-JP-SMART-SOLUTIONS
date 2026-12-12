@@ -22,7 +22,7 @@ export default async function InstructorDashboardPage() {
       category:categories(name),
       enrolments(count)
     `)
-    .or(`instructor_id.eq.${user.id},instructor_id.is.null`);
+    .eq('instructor_id', user.id);
 
   const assignedCourses = courses || [];
 
@@ -104,6 +104,13 @@ export default async function InstructorDashboardPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
+              {assignedCourses.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="p-6 text-center text-jpmuted">
+                    No courses are assigned to you yet. An admin assigns courses to instructors.
+                  </td>
+                </tr>
+              )}
               {assignedCourses.map((c: any) => (
                 <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="p-4 pl-5 font-bold text-jpdark">{c.title}</td>

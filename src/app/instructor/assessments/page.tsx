@@ -5,15 +5,26 @@ import { CheckCircle2, Plus, Clock, Award } from 'lucide-react';
 
 export default async function InstructorAssessmentsPage() {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  const { data: assessments } = await supabase
-    .from('assessments')
-    .select(`
-      *,
-      course:courses(title),
-      questions(count)
-    `)
-    .order('created_at', { ascending: false });
+  const { data: ownCourses } = user
+    ? await supabase.from('courses').select('id').eq('instructor_id', user.id)
+    : { data: [] as { id: string }[] };
+  const ownCourseIds = (ownCourses || []).map((c) => c.id);
+
+  const { data: assessments } = ownCourseIds.length
+    ? await supabase
+        .from('assessments')
+        .select(`
+          *,
+          course:courses(title),
+          questions(count)
+        `)
+        .in('course_id', ownCourseIds)
+        .order('created_at', { ascending: false })
+    : { data: [] as any[] };
 
   return (
     <div className="space-y-6">
@@ -45,6 +56,13 @@ export default async function InstructorAssessmentsPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
+            {(assessments || []).length === 0 && (
+              <tr>
+                <td colSpan={5} className="p-6 text-center text-jpmuted">
+                  No assessments for your assigned courses yet.
+                </td>
+              </tr>
+            )}
             {(assessments || []).map((a: any) => (
               <tr key={a.id} className="hover:bg-slate-50/70 transition-colors">
                 <td className="p-4 pl-5 font-bold text-jpdark">{a.title}</td>

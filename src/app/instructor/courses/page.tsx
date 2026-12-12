@@ -18,6 +18,7 @@ export default async function InstructorCoursesPage() {
       category:categories(name),
       enrolments(count)
     `)
+    .eq('instructor_id', user.id)
     .order('sort_order', { ascending: true });
 
   return (
@@ -41,6 +42,13 @@ export default async function InstructorCoursesPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
+            {(courses || []).length === 0 && (
+              <tr>
+                <td colSpan={5} className="p-6 text-center text-jpmuted">
+                  No courses are assigned to you yet. An admin assigns courses to instructors.
+                </td>
+              </tr>
+            )}
             {(courses || []).map((c: any) => (
               <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
                 <td className="p-4 pl-5 font-bold text-jpdark">{c.title}</td>
