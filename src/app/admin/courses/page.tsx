@@ -5,17 +5,36 @@ import { Course } from '@/types';
 import { formatCurrency } from '@/lib/utils';
 import { Plus, Edit } from 'lucide-react';
 import { publishCourse } from '@/actions/admin';
+import { InlineActionButton } from '@/components/ui/ActionForm';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function AdminCoursesPage() {
+const PAGE_SIZE = 25;
+
+interface AdminCoursesPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function AdminCoursesPage({ searchParams }: AdminCoursesPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
-  const { data: coursesData } = await supabase
+  const { data: coursesData, count } = await supabase
     .from('courses')
-    .select(`
+    .select(
+      `
       *,
       category:categories(name)
-    `)
-    .order('sort_order', { ascending: true });
+    `,
+      { count: 'exact' }
+    )
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true })
+    .range(from, from + PAGE_SIZE - 1);
+
   const courses: Course[] = (coursesData as unknown as Course[]) || [];
+  const totalCount = count ?? courses.length;
 
   return (
     <div className="space-y-6">
@@ -34,14 +53,20 @@ export default async function AdminCoursesPage() {
 
       {courses.length === 0 ? (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
-          <h2 className="text-base font-bold text-jpdark">No courses yet</h2>
+          <h2 className="text-base font-bold text-jpdark">
+            {pageNum > 1 ? 'No courses on this page' : 'No courses yet'}
+          </h2>
           <p className="text-xs text-jpmuted mt-1 max-w-md mx-auto">
-            The catalogue is empty. Create your first course — it stays a draft until you publish it.
+            {pageNum > 1
+              ? 'Return to an earlier page.'
+              : 'The catalogue is empty. Create your first course — it stays a draft until you publish it.'}
           </p>
-          <Link href="/admin/courses/new" className="btn-primary text-xs py-2.5 px-5 font-bold inline-flex items-center gap-1.5 mt-5">
-            <Plus className="h-4 w-4" />
-            <span>Create New Course</span>
-          </Link>
+          {pageNum === 1 && (
+            <Link href="/admin/courses/new" className="btn-primary text-xs py-2.5 px-5 font-bold inline-flex items-center gap-1.5 mt-5">
+              <Plus className="h-4 w-4" />
+              <span>Create New Course</span>
+            </Link>
+          )}
         </div>
       ) : (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white">
@@ -91,18 +116,16 @@ export default async function AdminCoursesPage() {
                         <span>Edit & Curriculum</span>
                       </Link>
 
-                      <form action={publishCourse.bind(null, course.id, !isPublished) as unknown as (formData: FormData) => Promise<void>} className="inline-block">
-                        <button
-                          type="submit"
-                          className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${
-                            isPublished
-                              ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          }`}
-                        >
-                          {isPublished ? 'Unpublish' : 'Publish Live'}
-                        </button>
-                      </form>
+                      <InlineActionButton
+                        action={publishCourse.bind(null, course.id, !isPublished)}
+                        className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${
+                          isPublished
+                            ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        }`}
+                      >
+                        {isPublished ? 'Unpublish' : 'Publish Live'}
+                      </InlineActionButton>
                     </td>
                   </tr>
                 );
@@ -111,6 +134,13 @@ export default async function AdminCoursesPage() {
           </table>
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/courses"
+      />
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { generateSlug } from '@/lib/utils';
 import { requireCourseAccess } from '@/lib/roles';
+import { sanitizeHref } from '@/lib/format';
 import type { FormActionState } from './admin';
 import {
   extractYouTubeVideoId,
@@ -20,12 +21,6 @@ import {
  * first (audit H6): admins/super_admins may manage any course, an
  * instructor only courses where courses.instructor_id is their own id.
  * RLS policies (modules_admin_write, lessons_admin_write) are the backstop.
- *
- * Duplicate-as-template copies the course structure only — modules,
- * lessons and lesson resources. It never copies students, enrolments,
- * payments or progress, and copied lessons start with no video attached
- * (video_youtube_id null, video_status 'none') so one YouTube video is
- * never silently shared across lessons.
  */
 
 const LESSON_TYPES = ['video', 'text', 'pdf', 'resource', 'live_class', 'quiz'] as const;
@@ -61,13 +56,75 @@ function revalidateCurriculum(courseId: string) {
 }
 
 /**
+ * Keep courses.total_lessons and courses.total_duration_minutes aligned
+ * with published lessons inside published modules.
+ */
+async function syncCourseCounters(supabase: SupabaseClient, courseId: string) {
+  const [
+    { data: modules, error: modulesError },
+    { data: lessons, error: lessonsError },
+  ] = await Promise.all([
+    supabase.from('modules').select('id, is_published').eq('course_id', courseId),
+    supabase
+      .from('lessons')
+      .select('id, module_id, is_published, duration_minutes')
+      .eq('course_id', courseId),
+  ]);
+
+  // Never zero the public counters on a failed read: bail out and keep
+  // the last known values instead of writing 0/0.
+  if (modulesError || lessonsError) {
+    console.error('syncCourseCounters read failed', modulesError || lessonsError);
+    return;
+  }
+
+  const publishedModuleIds = new Set(
+    (modules ?? []).filter((m) => m.is_published).map((m) => m.id)
+  );
+
+  let totalLessons = 0;
+  let totalDurationMinutes = 0;
+
+  for (const lesson of lessons ?? []) {
+    if (!lesson.is_published) continue;
+    if (!publishedModuleIds.has(lesson.module_id)) continue;
+    totalLessons += 1;
+    if (
+      typeof lesson.duration_minutes === 'number' &&
+      Number.isFinite(lesson.duration_minutes) &&
+      lesson.duration_minutes > 0
+    ) {
+      totalDurationMinutes += lesson.duration_minutes;
+    }
+  }
+
+  const { error: updateError } = await supabase
+    .from('courses')
+    .update({
+      total_lessons: totalLessons,
+      total_duration_minutes: totalDurationMinutes,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', courseId);
+  if (updateError) {
+    console.error('syncCourseCounters update failed', updateError);
+  }
+}
+
+function parseDurationMinutes(
+  raw: FormDataEntryValue | null
+): { value: number | null } | { error: string } {
+  const str = String(raw ?? '').trim();
+  if (!str) return { value: null };
+  const n = Number(str);
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
+    return { error: 'Duration must be a whole number of minutes (0 or more).' };
+  }
+  return { value: n === 0 ? null : n };
+}
+
+/**
  * Validate the YouTube video ID field from a lesson form.
- *
- * Returns the ID to store (or null when the field is empty), or an error
- * string. The resolve check runs here, server-side, so an admin cannot
- * attach a mistyped, deleted or non-embeddable video ID. When the ID is
- * unchanged from the stored one the network check is skipped — the video
- * was already verified when it was attached.
  */
 async function resolveYouTubeVideoId(
   rawInput: string | null | undefined,
@@ -90,8 +147,12 @@ async function resolveYouTubeVideoId(
 
 // ---------------------------------------------------------------- modules
 
-export async function createModule(courseId: string, formData: FormData) {
-  await requireCourseAccess(courseId);
+export async function createModule(courseId: string, formData: FormData): Promise<FormActionState> {
+  try {
+    await requireCourseAccess(courseId);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
   const title = (formData.get('title') as string)?.trim();
   const description = (formData.get('description') as string)?.trim() || null;
   if (!title) return { error: 'Module title is required' };
@@ -106,9 +167,18 @@ export async function createModule(courseId: string, formData: FormData) {
   });
   if (error) return { error: error.message || 'Could not create the module' };
   revalidateCurriculum(courseId);
+  return { success: 'Module added' };
 }
 
-export async function updateModule(moduleId: string, formData: FormData) {
+export async function createModuleAction(
+  courseId: string,
+  _prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  return createModule(courseId, formData);
+}
+
+export async function updateModule(moduleId: string, formData: FormData): Promise<FormActionState> {
   const supabase = await createClient();
   const { data: module } = await supabase
     .from('modules')
@@ -116,7 +186,12 @@ export async function updateModule(moduleId: string, formData: FormData) {
     .eq('id', moduleId)
     .single();
   if (!module?.course_id) return { error: 'Module not found' };
-  await requireCourseAccess(module.course_id);
+
+  try {
+    await requireCourseAccess(module.course_id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const title = (formData.get('title') as string)?.trim();
   const description = (formData.get('description') as string)?.trim() || null;
@@ -128,10 +203,21 @@ export async function updateModule(moduleId: string, formData: FormData) {
     .update({ title, description, is_published: isPublished, updated_at: new Date().toISOString() })
     .eq('id', moduleId);
   if (error) return { error: error.message || 'Could not update the module' };
+
+  await syncCourseCounters(supabase, module.course_id);
   revalidateCurriculum(module.course_id);
+  return { success: 'Module saved' };
 }
 
-export async function deleteModule(moduleId: string) {
+export async function updateModuleAction(
+  moduleId: string,
+  _prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  return updateModule(moduleId, formData);
+}
+
+export async function deleteModule(moduleId: string): Promise<FormActionState> {
   const supabase = await createClient();
   const { data: module } = await supabase
     .from('modules')
@@ -139,37 +225,79 @@ export async function deleteModule(moduleId: string) {
     .eq('id', moduleId)
     .single();
   if (!module?.course_id) return { error: 'Module not found' };
-  await requireCourseAccess(module.course_id);
+
+  try {
+    await requireCourseAccess(module.course_id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   // Lessons in the module are removed by the FK ON DELETE CASCADE.
   const { error } = await supabase.from('modules').delete().eq('id', moduleId);
   if (error) return { error: error.message || 'Could not delete the module' };
+
+  await syncCourseCounters(supabase, module.course_id);
   revalidateCurriculum(module.course_id);
+  return { success: 'Module deleted' };
 }
 
-export async function moveModule(moduleId: string, direction: 'up' | 'down') {
+export async function moveModule(
+  moduleId: string,
+  direction: 'up' | 'down'
+): Promise<FormActionState> {
   const supabase = await createClient();
   const { data: module } = await supabase
     .from('modules')
-    .select('id, course_id, sort_order')
+    .select('id, course_id')
     .eq('id', moduleId)
     .single();
   if (!module?.course_id) return { error: 'Module not found' };
-  await requireCourseAccess(module.course_id);
 
-  const neighbourQuery = supabase
+  try {
+    await requireCourseAccess(module.course_id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
+
+  const { data: siblings, error: listError } = await supabase
     .from('modules')
-    .select('id, sort_order')
-    .eq('course_id', module.course_id);
-  const { data: neighbour } =
-    direction === 'up'
-      ? await neighbourQuery.lt('sort_order', module.sort_order).order('sort_order', { ascending: false }).limit(1).single()
-      : await neighbourQuery.gt('sort_order', module.sort_order).order('sort_order', { ascending: true }).limit(1).single();
-  if (!neighbour) return;
+    .select('id, sort_order, created_at')
+    .eq('course_id', module.course_id)
+    .order('sort_order', { ascending: true })
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true });
 
-  await supabase.from('modules').update({ sort_order: neighbour.sort_order }).eq('id', module.id);
-  await supabase.from('modules').update({ sort_order: module.sort_order }).eq('id', neighbour.id);
+  if (listError || !siblings) {
+    return { error: listError?.message || 'Could not load modules to reorder' };
+  }
+
+  const idx = siblings.findIndex((m) => m.id === moduleId);
+  if (idx === -1) return { error: 'Module not found' };
+
+  const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= siblings.length) {
+    return {};
+  }
+
+  const reordered = [...siblings];
+  const [moved] = reordered.splice(idx, 1);
+  reordered.splice(targetIdx, 0, moved);
+
+  for (let i = 0; i < reordered.length; i += 1) {
+    const item = reordered[i];
+    if (item.sort_order !== i) {
+      const { error: updateErr } = await supabase
+        .from('modules')
+        .update({ sort_order: i })
+        .eq('id', item.id);
+      if (updateErr) {
+        return { error: updateErr.message || 'Could not reorder modules' };
+      }
+    }
+  }
+
   revalidateCurriculum(module.course_id);
+  return { success: 'Module order updated' };
 }
 
 // ---------------------------------------------------------------- lessons
@@ -186,15 +314,32 @@ export async function createLesson(
     .eq('id', moduleId)
     .single();
   if (!module?.course_id) return { error: 'Module not found' };
-  await requireCourseAccess(module.course_id);
+
+  try {
+    await requireCourseAccess(module.course_id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const title = (formData.get('title') as string)?.trim();
-  const type = (formData.get('type') as string) as LessonType;
+  const type = formData.get('type') as LessonType;
   const description = (formData.get('description') as string)?.trim() || null;
-  const durationMinutes = parseInt(formData.get('durationMinutes') as string) || null;
+  const rawContent = (formData.get('content') as string | null)?.trim() || null;
+  const parsedDuration = parseDurationMinutes(formData.get('durationMinutes'));
+  if ('error' in parsedDuration) return { error: parsedDuration.error };
+
   const isPreview = formData.get('isPreview') === 'on';
   if (!title) return { error: 'Lesson title is required' };
   if (!LESSON_TYPES.includes(type)) return { error: 'Choose a valid lesson type' };
+
+  let content: string | null = rawContent;
+  if (type === 'pdf' && rawContent) {
+    const safePdfUrl = sanitizeHref(rawContent);
+    if (!safePdfUrl) {
+      return { error: 'Enter a valid http(s) or relative PDF URL.' };
+    }
+    content = safePdfUrl;
+  }
 
   // Video lessons: attach a YouTube video (Unlisted, uploaded by the owner
   // in YouTube Studio). Non-video lessons never carry a video ID.
@@ -217,7 +362,8 @@ export async function createLesson(
     slug: generateSlug(title) + '-' + Math.random().toString(36).substring(2, 6),
     description,
     type,
-    duration_minutes: durationMinutes,
+    content,
+    duration_minutes: parsedDuration.value,
     is_preview: isPreview,
     is_published: false,
     video_provider: 'youtube',
@@ -226,6 +372,8 @@ export async function createLesson(
     sort_order: await nextLessonSortOrder(supabase, module.id),
   });
   if (error) return { error: error.message || 'Could not create the lesson' };
+
+  await syncCourseCounters(supabase, module.course_id);
   revalidateCurriculum(module.course_id);
   return { success: 'Lesson added' };
 }
@@ -242,20 +390,35 @@ export async function updateLesson(
     .eq('id', lessonId)
     .single();
   if (!lesson?.course_id) return { error: 'Lesson not found' };
-  await requireCourseAccess(lesson.course_id);
+
+  try {
+    await requireCourseAccess(lesson.course_id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const title = (formData.get('title') as string)?.trim();
-  const type = (formData.get('type') as string) as LessonType;
+  const type = formData.get('type') as LessonType;
   const description = (formData.get('description') as string)?.trim() || null;
-  const durationMinutes = parseInt(formData.get('durationMinutes') as string) || null;
+  const rawContent = (formData.get('content') as string | null)?.trim() || null;
+  const parsedDuration = parseDurationMinutes(formData.get('durationMinutes'));
+  if ('error' in parsedDuration) return { error: parsedDuration.error };
+
   const isPreview = formData.get('isPreview') === 'on';
   const isPublished = formData.get('isPublished') === 'on';
   if (!title) return { error: 'Lesson title is required' };
   if (!LESSON_TYPES.includes(type)) return { error: 'Choose a valid lesson type' };
 
-  // Video fields are only touched for video lessons. Changing a lesson to a
-  // non-video type leaves any stored video ID in place (it is not shown or
-  // played for non-video lessons), so switching the type back restores it.
+  let content: string | null = rawContent;
+  if (type === 'pdf' && rawContent) {
+    const safePdfUrl = sanitizeHref(rawContent);
+    if (!safePdfUrl) {
+      return { error: 'Enter a valid http(s) or relative PDF URL.' };
+    }
+    content = safePdfUrl;
+  }
+
+  // Video fields are only touched for video lessons.
   const videoUpdate: {
     video_provider?: string;
     video_status?: string;
@@ -278,7 +441,8 @@ export async function updateLesson(
       title,
       type,
       description,
-      duration_minutes: durationMinutes,
+      content,
+      duration_minutes: parsedDuration.value,
       is_preview: isPreview,
       is_published: isPublished,
       ...videoUpdate,
@@ -286,11 +450,13 @@ export async function updateLesson(
     })
     .eq('id', lessonId);
   if (error) return { error: error.message || 'Could not update the lesson' };
+
+  await syncCourseCounters(supabase, lesson.course_id);
   revalidateCurriculum(lesson.course_id);
   return { success: 'Lesson saved' };
 }
 
-export async function deleteLesson(lessonId: string) {
+export async function deleteLesson(lessonId: string): Promise<FormActionState> {
   const supabase = await createClient();
   const { data: lesson } = await supabase
     .from('lessons')
@@ -298,42 +464,88 @@ export async function deleteLesson(lessonId: string) {
     .eq('id', lessonId)
     .single();
   if (!lesson?.course_id) return { error: 'Lesson not found' };
-  await requireCourseAccess(lesson.course_id);
+
+  try {
+    await requireCourseAccess(lesson.course_id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const { error } = await supabase.from('lessons').delete().eq('id', lessonId);
   if (error) return { error: error.message || 'Could not delete the lesson' };
+
+  await syncCourseCounters(supabase, lesson.course_id);
   revalidateCurriculum(lesson.course_id);
+  return { success: 'Lesson deleted' };
 }
 
-export async function moveLesson(lessonId: string, direction: 'up' | 'down') {
+export async function moveLesson(
+  lessonId: string,
+  direction: 'up' | 'down'
+): Promise<FormActionState> {
   const supabase = await createClient();
   const { data: lesson } = await supabase
     .from('lessons')
-    .select('id, course_id, module_id, sort_order')
+    .select('id, course_id, module_id')
     .eq('id', lessonId)
     .single();
   if (!lesson?.course_id) return { error: 'Lesson not found' };
-  await requireCourseAccess(lesson.course_id);
 
-  const neighbourQuery = supabase
+  try {
+    await requireCourseAccess(lesson.course_id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
+
+  const { data: siblings, error: listError } = await supabase
     .from('lessons')
-    .select('id, sort_order')
-    .eq('module_id', lesson.module_id);
-  const { data: neighbour } =
-    direction === 'up'
-      ? await neighbourQuery.lt('sort_order', lesson.sort_order).order('sort_order', { ascending: false }).limit(1).single()
-      : await neighbourQuery.gt('sort_order', lesson.sort_order).order('sort_order', { ascending: true }).limit(1).single();
-  if (!neighbour) return;
+    .select('id, sort_order, created_at')
+    .eq('module_id', lesson.module_id)
+    .order('sort_order', { ascending: true })
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true });
 
-  await supabase.from('lessons').update({ sort_order: neighbour.sort_order }).eq('id', lesson.id);
-  await supabase.from('lessons').update({ sort_order: lesson.sort_order }).eq('id', neighbour.id);
+  if (listError || !siblings) {
+    return { error: listError?.message || 'Could not load lessons to reorder' };
+  }
+
+  const idx = siblings.findIndex((l) => l.id === lessonId);
+  if (idx === -1) return { error: 'Lesson not found' };
+
+  const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= siblings.length) {
+    return {};
+  }
+
+  const reordered = [...siblings];
+  const [moved] = reordered.splice(idx, 1);
+  reordered.splice(targetIdx, 0, moved);
+
+  for (let i = 0; i < reordered.length; i += 1) {
+    const item = reordered[i];
+    if (item.sort_order !== i) {
+      const { error: updateErr } = await supabase
+        .from('lessons')
+        .update({ sort_order: i })
+        .eq('id', item.id);
+      if (updateErr) {
+        return { error: updateErr.message || 'Could not reorder lessons' };
+      }
+    }
+  }
+
   revalidateCurriculum(lesson.course_id);
+  return { success: 'Lesson order updated' };
 }
 
 // ------------------------------------------------------- duplicate (template)
 
-export async function duplicateCourse(courseId: string) {
-  await requireCourseAccess(courseId);
+export async function duplicateCourse(courseId: string): Promise<FormActionState> {
+  try {
+    await requireCourseAccess(courseId);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Permission denied' };
+  }
 
   const supabase = await createClient();
   const { data: course, error: courseError } = await supabase
@@ -381,14 +593,14 @@ export async function duplicateCourse(courseId: string) {
     .eq('course_id', courseId)
     .order('sort_order', { ascending: true });
 
-  for (const module of modules ?? []) {
+  for (const mod of modules ?? []) {
     const { data: newModule } = await supabase
       .from('modules')
       .insert({
         course_id: newCourse.id,
-        title: module.title,
-        description: module.description,
-        sort_order: module.sort_order,
+        title: mod.title,
+        description: mod.description,
+        sort_order: mod.sort_order,
         is_published: false,
       })
       .select('id')
@@ -398,7 +610,7 @@ export async function duplicateCourse(courseId: string) {
     const { data: lessons } = await supabase
       .from('lessons')
       .select('*')
-      .eq('module_id', module.id)
+      .eq('module_id', mod.id)
       .order('sort_order', { ascending: true });
 
     for (const lesson of lessons ?? []) {

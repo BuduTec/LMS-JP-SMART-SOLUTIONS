@@ -1,17 +1,33 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function AdminAuditLogsPage() {
+const PAGE_SIZE = 25;
+
+interface AdminAuditLogsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function AdminAuditLogsPage({ searchParams }: AdminAuditLogsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
-  const { data: dbLogs } = await supabase
+  const { data: dbLogs, count } = await supabase
     .from('audit_logs')
-    .select(`
+    .select(
+      `
       *,
       user:profiles(full_name, email)
-    `)
+    `,
+      { count: 'exact' }
+    )
     .order('created_at', { ascending: false })
-    .limit(100);
+    .range(from, from + PAGE_SIZE - 1);
+
   const logs: any[] = dbLogs || [];
+  const totalCount = count ?? logs.length;
 
   return (
     <div className="space-y-6">
@@ -24,8 +40,12 @@ export default async function AdminAuditLogsPage() {
 
       {logs.length === 0 ? (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
-          <p className="text-sm font-bold text-jpdark">No audit events yet</p>
-          <p className="text-xs text-jpmuted mt-1">Admin actions are recorded here as they happen.</p>
+          <p className="text-sm font-bold text-jpdark">
+            {pageNum > 1 ? 'No audit events on this page' : 'No audit events yet'}
+          </p>
+          <p className="text-xs text-jpmuted mt-1">
+            {pageNum > 1 ? 'Return to an earlier page.' : 'Admin actions are recorded here as they happen.'}
+          </p>
         </div>
       ) : (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white">
@@ -40,7 +60,7 @@ export default async function AdminAuditLogsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(logs || []).map((log: any) => (
+              {logs.map((log: any) => (
                 <tr key={log.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="p-4 pl-5 text-jpmuted whitespace-nowrap">
                     {new Date(log.created_at).toLocaleString()}
@@ -65,6 +85,13 @@ export default async function AdminAuditLogsPage() {
           </table>
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/audit-logs"
+      />
     </div>
   );
 }

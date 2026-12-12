@@ -2,23 +2,29 @@ import React from 'react';
 import Link from 'next/link';
 import { createAdminClient } from '@/lib/supabase/server';
 import { Bell } from 'lucide-react';
+import { sanitizeHref } from '@/lib/format';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-/**
- * Admin notification centre (Academy 2.0 Phase 3, plan §F.3).
- * Read-only view of outbound in-app notifications: who received what,
- * when, and where it links. Read via the admin client — admins do not
- * receive student notifications here, they see what the platform sent.
- * (Email delivery status lives in email_logs, which does not exist in
- * this slice — no Resend wiring yet.)
- */
-export default async function AdminNotificationsPage() {
+const PAGE_SIZE = 25;
+
+interface AdminNotificationsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function AdminNotificationsPage({ searchParams }: AdminNotificationsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const adminSupabase = await createAdminClient();
-  const { data: notificationsData } = await adminSupabase
+  const { data: notificationsData, count } = await adminSupabase
     .from('notifications')
-    .select('id, user_id, title, body, link, is_read, created_at')
+    .select('id, user_id, title, body, link, is_read, created_at', { count: 'exact' })
     .order('created_at', { ascending: false })
-    .limit(200);
+    .range(from, from + PAGE_SIZE - 1);
+
   const notifications = notificationsData || [];
+  const totalCount = count ?? notifications.length;
 
   let names: Record<string, string> = {};
   const userIds = [...new Set(notifications.map((n: any) => n.user_id))];
@@ -45,9 +51,13 @@ export default async function AdminNotificationsPage() {
       {notifications.length === 0 ? (
         <div className="card-jp p-12 text-center space-y-3 border border-dashed border-slate-200">
           <Bell className="h-10 w-10 text-jpmuted mx-auto" />
-          <h3 className="text-base font-bold text-jpdark">No notifications sent yet</h3>
+          <h3 className="text-base font-bold text-jpdark">
+            {pageNum > 1 ? 'No notifications on this page' : 'No notifications sent yet'}
+          </h3>
           <p className="text-xs text-jpmuted max-w-sm mx-auto">
-            Announcements, community posts, replies and reports create notifications here as they happen.
+            {pageNum > 1
+              ? 'Return to an earlier page.'
+              : 'Announcements, community posts, replies and reports create notifications here as they happen.'}
           </p>
         </div>
       ) : (
@@ -76,18 +86,28 @@ export default async function AdminNotificationsPage() {
                   </p>
                 </div>
               </div>
-              {n.link && (
-                <Link
-                  href={n.link}
-                  className="text-xs font-bold text-jpblue hover:underline shrink-0"
-                >
-                  Open
-                </Link>
-              )}
+              {(() => {
+                const safeLink = sanitizeHref(n.link);
+                return safeLink ? (
+                  <Link
+                    href={safeLink}
+                    className="text-xs font-bold text-jpblue hover:underline shrink-0"
+                  >
+                    Open
+                  </Link>
+                ) : null;
+              })()}
             </div>
           ))}
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/notifications"
+      />
     </div>
   );
 }

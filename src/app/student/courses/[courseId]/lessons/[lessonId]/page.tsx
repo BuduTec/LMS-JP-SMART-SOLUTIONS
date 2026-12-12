@@ -2,21 +2,18 @@ import React from 'react';
 import { notFound, redirect } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
-import { Lesson, Course, Module, LessonResource } from '@/types';
+import { Lesson, LessonResource } from '@/types';
 import {
   ChevronLeft,
   ChevronRight,
-  CheckCircle2,
   FileText,
   Download,
-  BookOpen,
 } from 'lucide-react';
 import { maskEmail } from '@/lib/utils';
-import { markLessonComplete } from '@/actions/student';
+import { LessonCompleteButton } from '@/components/student/LessonCompleteButton';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { notExpiredFilter } from '@/lib/enrolments';
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { sanitizeHref } from '@/lib/format';
 
 interface LessonViewerPageProps {
   params: Promise<{
@@ -35,15 +32,15 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
 
   if (!user) redirect('/login');
 
-  // The URL id may be a UUID or a slug; resolve the real course id
-  // first. Branch on the shape: mixing id.eq.<slug> into an .or()
-  // filter makes Postgres reject the query (22P02 invalid uuid),
-  // 404ing slug URLs (Hydrogen audit, 12 Dec 2026).
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      courseId
+    );
+
+  // The URL id may be a UUID or a slug; resolve the real course id first.
   const courseQuery = supabase.from('courses').select('id');
   const { data: courseRow } = await (
-    UUID_RE.test(courseId)
-      ? courseQuery.eq('id', courseId)
-      : courseQuery.eq('slug', courseId)
+    isUuid ? courseQuery.eq('id', courseId) : courseQuery.eq('slug', courseId)
   ).maybeSingle();
   if (!courseRow) notFound();
   const resolvedCourseId = courseRow.id as string;
@@ -121,9 +118,6 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
   const initialPosition = progress?.last_position_seconds ?? 0;
   const maskedEmail = maskEmail(user.email || '');
 
-  // Bound server action for mark as complete button
-  const completeAction = async () => { await markLessonComplete(lessonId, resolvedCourseId); };
-
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       {/* Top Navigation Bar */}
@@ -178,26 +172,64 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
           </div>
         )}
 
-        {lesson.type === 'pdf' && (
-          <div className="p-8 text-center space-y-4">
-            <FileText className="h-12 w-12 text-jpblue mx-auto" />
-            <h2 className="text-lg font-bold text-jpdark">{lesson.title}</h2>
-            <p className="text-xs text-jpmuted max-w-md mx-auto">
-              This module includes a PDF reading and technical guide.
-            </p>
-            {lesson.content && (
-              <a
-                href={lesson.content}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-primary text-xs py-2.5 px-6 font-bold inline-flex items-center gap-2"
-              >
-                <Download className="h-4 w-4" />
-                <span>Open PDF Document</span>
-              </a>
-            )}
-          </div>
-        )}
+        {lesson.type === 'resource' && (() => {
+          const trimmed = lesson.content?.trim() || '';
+          const safeResourceUrl = sanitizeHref(trimmed);
+          const isUrl =
+            !!safeResourceUrl && /^(https?:\/\/|\/)/.test(trimmed) && !trimmed.includes(' ');
+          return (
+            <div className="p-8 sm:p-10 space-y-4">
+              <h1 className="text-2xl font-extrabold text-jpdark">{lesson.title}</h1>
+              {isUrl ? (
+                <a
+                  href={safeResourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-primary text-xs py-2.5 px-6 font-bold inline-flex items-center gap-2"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Open Resource</span>
+                </a>
+              ) : trimmed ? (
+                <div className="mt-4 whitespace-pre-wrap text-sm text-jpdark leading-relaxed">
+                  {lesson.content}
+                </div>
+              ) : (
+                <p className="text-xs text-amber-700 font-semibold">
+                  No resource content is attached to this lesson yet.
+                </p>
+              )}
+            </div>
+          );
+        })()}
+
+        {lesson.type === 'pdf' && (() => {
+          const safePdfUrl = sanitizeHref(lesson.content);
+          return (
+            <div className="p-8 text-center space-y-4">
+              <FileText className="h-12 w-12 text-jpblue mx-auto" />
+              <h2 className="text-lg font-bold text-jpdark">{lesson.title}</h2>
+              <p className="text-xs text-jpmuted max-w-md mx-auto">
+                This module includes a PDF reading and technical guide.
+              </p>
+              {safePdfUrl ? (
+                <a
+                  href={safePdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-primary text-xs py-2.5 px-6 font-bold inline-flex items-center gap-2"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Open PDF Document</span>
+                </a>
+              ) : (
+                <p className="text-xs text-amber-700 font-semibold">
+                  No valid PDF document URL is attached to this lesson yet.
+                </p>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Lesson Controls & Completion */}
         <div className="p-6 bg-[#F8FAFD] border-t border-[#E1EBF5] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -208,20 +240,12 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
             </p>
           </div>
 
-          <form action={completeAction}>
-            <button
-              type="submit"
-              disabled={isCompleted}
-              className={`btn-pill text-xs py-2.5 px-5 font-bold flex items-center gap-2 transition-all ${
-                isCompleted
-                  ? 'bg-emerald-100 text-emerald-800 cursor-default'
-                  : 'bg-jpblue text-white hover:bg-jpblue-600 shadow-sm'
-              }`}
-            >
-              <CheckCircle2 className="h-4 w-4" />
-              <span>{isCompleted ? 'Lesson Completed' : 'Mark as Complete'}</span>
-            </button>
-          </form>
+          <LessonCompleteButton
+            key={lesson.id}
+            lessonId={lesson.id}
+            courseId={resolvedCourseId}
+            initialCompleted={isCompleted}
+          />
         </div>
       </div>
 
@@ -230,21 +254,38 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
         <div className="card-jp p-6 border border-[#D5E1ED] bg-white space-y-3">
           <h3 className="font-bold text-sm text-jpdark">Lesson Downloads & Project Files</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {lesson.resources.map((res: LessonResource) => (
-              <a
-                key={res.id}
-                href={res.file_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-3 rounded-xl border border-[#D5E1ED] hover:border-jpblue flex items-center justify-between text-xs text-jpdark hover:bg-jplight transition-colors"
-              >
-                <div className="flex items-center gap-2.5 truncate">
-                  <FileText className="h-4 w-4 text-jpblue shrink-0" />
-                  <span className="font-semibold truncate">{res.title}</span>
-                </div>
-                <Download className="h-3.5 w-3.5 text-jpmuted shrink-0 ml-2" />
-              </a>
-            ))}
+            {lesson.resources.map((res: LessonResource) => {
+              const safeUrl = sanitizeHref(res.file_url);
+              if (!safeUrl) {
+                return (
+                  <div
+                    key={res.id}
+                    className="p-3 rounded-xl border border-[#D5E1ED] flex items-center justify-between text-xs text-jpmuted bg-slate-50"
+                  >
+                    <div className="flex items-center gap-2.5 truncate">
+                      <FileText className="h-4 w-4 text-slate-400 shrink-0" />
+                      <span className="font-semibold truncate">{res.title}</span>
+                    </div>
+                    <span className="text-[10px] uppercase font-bold ml-2 shrink-0">Unavailable</span>
+                  </div>
+                );
+              }
+              return (
+                <a
+                  key={res.id}
+                  href={safeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-3 rounded-xl border border-[#D5E1ED] hover:border-jpblue flex items-center justify-between text-xs text-jpdark hover:bg-jplight transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <FileText className="h-4 w-4 text-jpblue shrink-0" />
+                    <span className="font-semibold truncate">{res.title}</span>
+                  </div>
+                  <Download className="h-3.5 w-3.5 text-jpmuted shrink-0 ml-2" />
+                </a>
+              );
+            })}
           </div>
         </div>
       )}

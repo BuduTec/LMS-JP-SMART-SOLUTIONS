@@ -7,7 +7,7 @@ import { PostComposer } from '@/components/community/CommunityForms';
 import { Card, CardContent } from '@/components/ui/card';
 import { MessageSquare, Pin, Lock, Megaphone, ArrowRight, CheckCircle2, Trash2 } from 'lucide-react';
 import { restorePost } from '@/actions/community';
-import { Button } from '@/components/ui/button';
+import { InlineActionButton } from '@/components/ui/ActionForm';
 import type { Metadata } from 'next';
 
 // Communities are enrolment-gated and must never appear in search results.
@@ -242,11 +242,12 @@ export default async function StudentCommunityPage({ params, searchParams }: Com
                     {post.updated_at && post.updated_at > post.created_at ? ' · Edited' : ''}
                   </p>
                   {deleted && access.isModerator && (
-                    <form action={restorePost.bind(null, post.id, course.id) as unknown as (formData: FormData) => Promise<void>}>
-                      <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
-                        Restore post
-                      </Button>
-                    </form>
+                    <InlineActionButton
+                      action={restorePost.bind(null, post.id, course.id)}
+                      className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold"
+                    >
+                      Restore post
+                    </InlineActionButton>
                   )}
                 </CardContent>
               </Card>

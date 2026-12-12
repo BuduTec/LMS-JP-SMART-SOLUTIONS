@@ -14,10 +14,6 @@ const nextConfig: NextConfig = {
   // errors found in the 7 Dec audit were fixed, so the build no longer
   // ignores them. If a type error appears, fix it rather than
   // re-adding typescript.ignoreBuildErrors.
-  eslint: {
-    // Allows production build to succeed without ESLint config halting compilation
-    ignoreDuringBuilds: true,
-  },
   images: {
     remotePatterns: [
       {
@@ -27,14 +23,6 @@ const nextConfig: NextConfig = {
       {
         protocol: 'https',
         hostname: 'wloxgtyqwktyksgqiitu.supabase.co',
-      },
-      {
-        protocol: 'https',
-        hostname: '*.cloudflarestream.com',
-      },
-      {
-        protocol: 'https',
-        hostname: 'videodelivery.net',
       },
     ],
   },

@@ -1,5 +1,6 @@
 import { createAdminClient } from '@/lib/supabase/server';
 import { notExpiredFilter } from '@/lib/enrolments';
+import { sanitizeHref } from '@/lib/format';
 
 /**
  * In-app notification helper (Academy 2.0 Phase 3).
@@ -95,11 +96,12 @@ export async function notifyUsers(
       if (recipients.length === 0) return { notified: 0 };
     }
 
+    const safeLink = sanitizeHref(notification.link);
     const rows = recipients.map((userId) => ({
       user_id: userId,
       title: title.slice(0, 200),
       body: body.slice(0, 1000),
-      link: notification.link ?? null,
+      link: safeLink,
       is_read: false,
       event_key: keys.get(userId) ?? null,
     }));
@@ -159,7 +161,7 @@ export async function getCourseStaffUserIds(courseId: string): Promise<string[]>
   }
 }
 
-/** User ids of every student with an active enrolment in the course. */
+/** User ids of every student with an active, unexpired enrolment in the course. */
 export async function getEnrolledStudentIds(courseId: string): Promise<string[]> {
   try {
     const adminSupabase = await createAdminClient();
@@ -178,12 +180,10 @@ export async function getEnrolledStudentIds(courseId: string): Promise<string[]>
 
 /**
  * User ids of students eligible for General Academy Announcements
- * (spec §2.2): holders of >= 1 ACTIVE enrolment. Covers purchases,
- * manual and complimentary enrolments; a revoked/refunded enrolment
- * (is_active = false) loses eligibility. Suspended accounts
- * (profiles.is_active = false) are excluded. This REPLACES the old
- * getAllStudentIds (every student), which notified ineligible
- * students about announcements they could not read.
+ * (spec §2.2): holders of >= 1 ACTIVE, unexpired enrolment. Covers
+ * purchases, manual and complimentary enrolments; a revoked/refunded
+ * enrolment (is_active = false) or expired enrolment loses eligibility.
+ * Suspended accounts (profiles.is_active = false) are excluded.
  */
 export async function getEligibleStudentIds(): Promise<string[]> {
   try {

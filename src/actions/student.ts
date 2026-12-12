@@ -3,8 +3,16 @@
 import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { notExpiredFilter } from '@/lib/enrolments';
+import { issueCertificate } from '@/lib/certificates';
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function markLessonComplete(lessonId: string, courseId: string) {
+  if (!UUID_RE.test(lessonId) || !UUID_RE.test(courseId)) {
+    return { error: 'Invalid lesson or course identifier' };
+  }
+
   const supabase = await createClient();
   const {
     data: { user },
@@ -22,9 +30,14 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
   // token route.
   const { data: profile } = await supabase
     .from('profiles')
-    .select('role')
+    .select('role, is_active')
     .eq('id', user.id)
     .single();
+
+  if (profile?.is_active === false) {
+    return { error: 'Your account is currently disabled.' };
+  }
+
   const isStaff =
     profile?.role === 'admin' ||
     profile?.role === 'super_admin' ||
@@ -43,6 +56,17 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
     }
   }
 
+  const { data: lesson } = await supabase
+    .from('lessons')
+    .select('id, is_published')
+    .eq('id', lessonId)
+    .eq('course_id', courseId)
+    .maybeSingle();
+
+  if (!lesson || (!lesson.is_published && !isStaff)) {
+    return { error: 'Lesson not found' };
+  }
+
   // Upsert progress
   const { error } = await supabase.from('lesson_progress').upsert(
     {
@@ -51,54 +75,77 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
       course_id: courseId,
       completed: true,
       completed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
     },
     { onConflict: 'student_id,lesson_id' }
   );
 
   if (error) {
-    return { error: error.message };
+    console.error('markLessonComplete progress upsert failed', error);
+    return { error: 'Could not mark this lesson complete. Please try again.' };
   }
 
-  // Check if all course lessons are now completed.
-  // lesson_progress has NO id column (PK is (student_id, lesson_id)), so
-  // select lesson_id — selecting id errored and this check never fired
-  // (same bug class as plan B3.12).
-  const { data: allLessons } = await supabase
+  // Staff preview progress must never mint a completion record or a
+  // genuine certificate — completion/certificates are for enrolled
+  // students only.
+  if (isStaff) {
+    revalidatePath(`/student/courses/${courseId}`);
+    revalidatePath(`/student/courses/${courseId}/lessons/${lessonId}`);
+    return { success: true, certificateIssued: false };
+  }
+
+  // Check if all published course lessons are now completed (intersecting
+  // lesson_id against published lessons so unpublished progress never counts).
+  const { data: allLessons, error: allLessonsError } = await supabase
     .from('lessons')
     .select('id')
     .eq('course_id', courseId)
     .eq('is_published', true);
 
-  const { data: completedProgress } = await supabase
+  const { data: completedProgress, error: completedError } = await supabase
     .from('lesson_progress')
     .select('lesson_id')
     .eq('student_id', user.id)
     .eq('course_id', courseId)
     .eq('completed', true);
 
-  if (
-    allLessons &&
-    completedProgress &&
-    allLessons.length > 0 &&
-    completedProgress.length >= allLessons.length
-  ) {
-    // Record course completion (best-effort: no student INSERT policy on
-    // course_completions — Phase 2 rewires this to record_course_completion()).
-    await supabase.from('course_completions').upsert(
-      {
-        student_id: user.id,
-        course_id: courseId,
-        completed_at: new Date().toISOString(),
-      },
-      { onConflict: 'student_id,course_id' }
-    );
+  if (allLessonsError || completedError) {
+    // Surface the failure so the button stays retryable instead of
+    // locking to "completed" with no completion record behind it.
+    console.error('markLessonComplete completion check failed', allLessonsError || completedError);
+    return { error: 'Lesson saved, but course completion could not be verified. Please try again.' };
+  }
+
+  let certificateIssued = false;
+  if (allLessons && completedProgress && allLessons.length > 0) {
+    const completedSet = new Set(completedProgress.map((p) => p.lesson_id));
+    const allPublishedCompleted = allLessons.every((l) => completedSet.has(l.id));
+
+    if (allPublishedCompleted) {
+      // Server-side completion recording via SECURITY DEFINER RPC
+      // (students have no direct INSERT policy on course_completions).
+      const { error: completionError } = await supabase.rpc('record_course_completion', {
+        p_course_id: courseId,
+      });
+      if (completionError) {
+        console.error('record_course_completion failed', completionError);
+        return { error: 'Could not record course completion. Please try again.' };
+      }
+
+      // Attempt certificate issuance if enabled & assessments are also passed.
+      const certResult = await issueCertificate(user.id, courseId);
+      if (certResult?.success && !certResult.alreadyIssued) {
+        certificateIssued = true;
+      }
+    }
   }
 
   revalidatePath(`/student/courses/${courseId}`);
   revalidatePath(`/student/courses/${courseId}/lessons/${lessonId}`);
   revalidatePath('/student/dashboard');
+  revalidatePath('/student/certificates');
 
-  return { success: true };
+  return { success: true, certificateIssued };
 }
 
 export async function updateProfile(prevState: any, formData?: FormData) {
@@ -139,18 +186,32 @@ export async function updateProfile(prevState: any, formData?: FormData) {
 }
 
 export async function markNotificationRead(notificationId: string) {
+  if (!UUID_RE.test(notificationId)) {
+    return { error: 'Notification not found' };
+  }
+
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user) return;
+  if (!user) return { error: 'Authentication required' };
 
-  await supabase
+  const { data: updated, error } = await supabase
     .from('notifications')
     .update({ is_read: true })
     .eq('id', notificationId)
-    .eq('user_id', user.id);
+    .eq('user_id', user.id)
+    .select('id');
+
+  if (error) {
+    console.error('markNotificationRead failed', error);
+    return { error: 'Could not mark notification as read' };
+  }
+  if (!updated || updated.length === 0) {
+    return { error: 'Notification not found' };
+  }
 
   revalidatePath('/student/notifications');
+  return { success: true };
 }

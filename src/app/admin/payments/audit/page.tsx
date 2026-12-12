@@ -1,25 +1,35 @@
 import React from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-/**
- * Payment audit log (admin). Read-only view of payment_audit_log
- * (security fix, 11 Dec 2026): every payment initiation, verification,
- * failure, mismatch and webhook event, newest first. Admins only — the
- * page sits under /admin and the table's RLS policy allows admin SELECT.
- */
-export default async function PaymentAuditPage() {
+const PAGE_SIZE = 25;
+
+interface PaymentAuditPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function PaymentAuditPage({ searchParams }: PaymentAuditPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect('/login');
 
-  const { data: events } = await supabase
+  const { data: events, count } = await supabase
     .from('payment_audit_log')
-    .select('id, event, provider, reference, amount_minor, currency, actor_id, details, created_at')
+    .select('id, event, provider, reference, amount_minor, currency, actor_id, details, created_at', {
+      count: 'exact',
+    })
     .order('created_at', { ascending: false })
-    .limit(100);
+    .range(from, from + PAGE_SIZE - 1);
+
+  const rows = events || [];
+  const totalCount = count ?? rows.length;
 
   const formatAmount = (minor: number | null, currency: string | null) => {
     if (minor === null || minor === undefined) return '—';
@@ -42,11 +52,15 @@ export default async function PaymentAuditPage() {
         </p>
       </div>
 
-      {!events || events.length === 0 ? (
+      {rows.length === 0 ? (
         <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
-          <p className="text-sm font-bold text-jpdark">No payment events yet</p>
+          <p className="text-sm font-bold text-jpdark">
+            {pageNum > 1 ? 'No payment events on this page' : 'No payment events yet'}
+          </p>
           <p className="text-xs text-jpmuted mt-1">
-            Events appear here once a checkout is initiated or a webhook arrives.
+            {pageNum > 1
+              ? 'Return to an earlier page.'
+              : 'Events appear here once a checkout is initiated or a webhook arrives.'}
           </p>
         </div>
       ) : (
@@ -62,7 +76,7 @@ export default async function PaymentAuditPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(events || []).map((e: any) => (
+              {rows.map((e: any) => (
                 <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="p-4 pl-5 whitespace-nowrap text-jpmuted">
                     {new Date(e.created_at).toLocaleString('en-GB')}
@@ -88,6 +102,13 @@ export default async function PaymentAuditPage() {
           </table>
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/payments/audit"
+      />
     </div>
   );
 }

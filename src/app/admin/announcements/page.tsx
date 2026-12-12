@@ -7,9 +7,12 @@ import { getAnnouncementReadCounts } from '@/lib/announcements';
 import { formatBody } from '@/lib/format';
 import { Card, CardContent } from '@/components/ui/card';
 import { Megaphone, Globe, BookOpen, Pencil, Pin } from 'lucide-react';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
+
+const PAGE_SIZE = 20;
 
 interface AdminAnnouncementsPageProps {
-  searchParams: Promise<{ edit?: string }>;
+  searchParams: Promise<{ edit?: string; page?: string }>;
 }
 
 function announcementStatus(a: { published_at: string | null; is_archived: boolean }): {
@@ -25,33 +28,43 @@ function announcementStatus(a: { published_at: string | null; is_archived: boole
 }
 
 export default async function AdminAnnouncementsPage({ searchParams }: AdminAnnouncementsPageProps) {
-  const { edit } = await searchParams;
+  const { edit, page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
 
-  const { data: coursesData } = await supabase
-    .from('courses')
-    .select('id, title')
-    .order('title');
+  const [{ data: coursesData }, { data: announcementsData, count }] = await Promise.all([
+    supabase.from('courses').select('id, title').order('title'),
+    supabase
+      .from('announcements')
+      .select(
+        `
+        id, title, body, course_id, is_global, is_pinned, is_archived, published_at, created_at,
+        course:courses(title),
+        author:profiles(full_name, email)
+      `,
+        { count: 'exact' }
+      )
+      .order('created_at', { ascending: false })
+      .range(from, from + PAGE_SIZE - 1),
+  ]);
+
   const courses = (coursesData || []).map((c: any) => ({ id: c.id, title: c.title }));
-
-  // Admins read every announcement (announcements_staff_read).
-  const { data: announcementsData } = await supabase
-    .from('announcements')
-    .select(`
-      id, title, body, course_id, is_global, is_pinned, is_archived, published_at, created_at,
-      course:courses(title),
-      author:profiles(full_name, email)
-    `)
-    .order('created_at', { ascending: false })
-    .limit(100);
   const announcements = announcementsData || [];
+  const totalCount = count ?? announcements.length;
 
-  // Read statistics (spec §8.1): how many students read each one.
   const readCounts = await getAnnouncementReadCounts(announcements.map((a: any) => a.id));
 
-  const editing = edit
-    ? announcements.find((a: any) => a.id === edit) ?? null
-    : null;
+  let editing = edit ? announcements.find((a: any) => a.id === edit) ?? null : null;
+  if (edit && !editing) {
+    const { data: editRow } = await supabase
+      .from('announcements')
+      .select('id, title, body, is_global, course_id, is_pinned, published_at')
+      .eq('id', edit)
+      .maybeSingle();
+    editing = editRow as any;
+  }
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -83,7 +96,10 @@ export default async function AdminAnnouncementsPage({ searchParams }: AdminAnno
       />
       {editing && (
         <p className="text-xs">
-          <Link href="/admin/announcements" className="font-bold text-jpblue hover:underline">
+          <Link
+            href={pageNum > 1 ? `/admin/announcements?page=${pageNum}` : '/admin/announcements'}
+            className="font-bold text-jpblue hover:underline"
+          >
             Cancel editing
           </Link>
         </p>
@@ -92,9 +108,13 @@ export default async function AdminAnnouncementsPage({ searchParams }: AdminAnno
       {announcements.length === 0 ? (
         <div className="card-jp p-12 text-center space-y-3 border border-dashed border-slate-200">
           <Megaphone className="h-10 w-10 text-jpmuted mx-auto" />
-          <h3 className="text-base font-bold text-jpdark">No announcements yet</h3>
+          <h3 className="text-base font-bold text-jpdark">
+            {pageNum > 1 ? 'No announcements on this page' : 'No announcements yet'}
+          </h3>
           <p className="text-xs text-jpmuted max-w-sm mx-auto">
-            Publish your first announcement above — global or for one course.
+            {pageNum > 1
+              ? 'Return to an earlier page.'
+              : 'Publish your first announcement above — global or for one course.'}
           </p>
         </div>
       ) : (
@@ -140,7 +160,11 @@ export default async function AdminAnnouncementsPage({ searchParams }: AdminAnno
                   </p>
                   <div className="pt-2 flex flex-wrap items-center gap-2">
                     <Link
-                      href={`/admin/announcements?edit=${a.id}`}
+                      href={
+                        pageNum > 1
+                          ? `/admin/announcements?edit=${a.id}&page=${pageNum}`
+                          : `/admin/announcements?edit=${a.id}`
+                      }
                       className="text-[11px] font-bold text-jpblue hover:underline flex items-center gap-1"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -159,6 +183,14 @@ export default async function AdminAnnouncementsPage({ searchParams }: AdminAnno
           })}
         </div>
       )}
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/admin/announcements"
+        extraParams={{ edit }}
+      />
     </div>
   );
 }

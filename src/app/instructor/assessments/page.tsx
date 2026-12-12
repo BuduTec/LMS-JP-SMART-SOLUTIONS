@@ -1,30 +1,56 @@
 import React from 'react';
+import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
-import { CheckCircle2, Plus, Clock, Award } from 'lucide-react';
+import { Plus } from 'lucide-react';
+import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
-export default async function InstructorAssessmentsPage() {
+const PAGE_SIZE = 25;
+
+interface InstructorAssessmentsPageProps {
+  searchParams: Promise<{ page?: string }>;
+}
+
+export default async function InstructorAssessmentsPage({
+  searchParams,
+}: InstructorAssessmentsPageProps) {
+  const { page } = await searchParams;
+  const pageNum = parsePageParam(page);
+  const from = (pageNum - 1) * PAGE_SIZE;
+
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const { data: ownCourses } = user
-    ? await supabase.from('courses').select('id').eq('instructor_id', user.id)
-    : { data: [] as { id: string }[] };
-  const ownCourseIds = (ownCourses || []).map((c) => c.id);
+  if (!user) redirect('/login');
 
-  const { data: assessments } = ownCourseIds.length
-    ? await supabase
-        .from('assessments')
-        .select(`
-          *,
-          course:courses(title),
-          questions(count)
-        `)
-        .in('course_id', ownCourseIds)
-        .order('created_at', { ascending: false })
-    : { data: [] as any[] };
+  const { data: instructorCourses } = await supabase
+    .from('courses')
+    .select('id')
+    .eq('instructor_id', user.id);
+
+  const courseIds = (instructorCourses || []).map((c) => c.id);
+
+  const { data: assessments, count } =
+    courseIds.length > 0
+      ? await supabase
+          .from('assessments')
+          .select(
+            `
+            *,
+            course:courses(title),
+            questions(count)
+          `,
+            { count: 'exact' }
+          )
+          .in('course_id', courseIds)
+          .order('created_at', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1)
+      : { data: [], count: 0 };
+
+  const rows = assessments || [];
+  const totalCount = count ?? rows.length;
 
   return (
     <div className="space-y-6">
@@ -56,29 +82,39 @@ export default async function InstructorAssessmentsPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {(assessments || []).length === 0 && (
+            {rows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="p-6 text-center text-jpmuted">
-                  No assessments for your assigned courses yet.
+                <td colSpan={5} className="p-8 text-center text-jpmuted">
+                  {pageNum > 1
+                    ? 'No assessments on this page.'
+                    : 'No assessments found for your assigned courses.'}
                 </td>
               </tr>
+            ) : (
+              rows.map((a: any) => (
+                <tr key={a.id} className="hover:bg-slate-50/70 transition-colors">
+                  <td className="p-4 pl-5 font-bold text-jpdark">{a.title}</td>
+                  <td className="p-4 text-jpmuted">{a.course?.title}</td>
+                  <td className="p-4 font-bold text-emerald-700">{a.pass_mark}%</td>
+                  <td className="p-4 text-jpmuted">
+                    {a.time_limit_minutes ? `${a.time_limit_minutes} mins` : 'No limit'}
+                  </td>
+                  <td className="p-4 pr-5 text-right font-bold text-jpdark">
+                    {a.questions?.[0]?.count || 0}
+                  </td>
+                </tr>
+              ))
             )}
-            {(assessments || []).map((a: any) => (
-              <tr key={a.id} className="hover:bg-slate-50/70 transition-colors">
-                <td className="p-4 pl-5 font-bold text-jpdark">{a.title}</td>
-                <td className="p-4 text-jpmuted">{a.course?.title}</td>
-                <td className="p-4 font-bold text-emerald-700">{a.pass_mark}%</td>
-                <td className="p-4 text-jpmuted">
-                  {a.time_limit_minutes ? `${a.time_limit_minutes} mins` : 'No limit'}
-                </td>
-                <td className="p-4 pr-5 text-right font-bold text-jpdark">
-                  {a.questions?.[0]?.count || 0}
-                </td>
-              </tr>
-            ))}
           </tbody>
         </table>
       </div>
+
+      <Pagination
+        currentPage={pageNum}
+        totalItems={totalCount}
+        pageSize={PAGE_SIZE}
+        basePath="/instructor/assessments"
+      />
     </div>
   );
 }

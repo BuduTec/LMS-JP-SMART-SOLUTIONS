@@ -8,7 +8,7 @@ import { EditPostToggle, EditReplyToggle, ReplyToReply } from '@/components/comm
 import { deletePost, deleteReply, restorePost, restoreReply, pinPost, lockPost, markAnswered } from '@/actions/community';
 import { formatBody } from '@/lib/format';
 import { Card, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
+import { InlineActionButton } from '@/components/ui/ActionForm';
 import { Pin, Lock, ArrowLeft, Trash2, Megaphone, CheckCircle2, RotateCcw } from 'lucide-react';
 import type { Metadata } from 'next';
 
@@ -170,27 +170,32 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
               <EditReplyToggle replyId={reply.id} postId={post.id} courseId={course.id} body={reply.body} />
             )}
             {!isDeleted && canMarkAnswered && !post.is_answered && (
-              <form action={markAnswered.bind(null, post.id, course.id, reply.id) as unknown as (formData: FormData) => Promise<void>}>
-                <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>Mark as accepted answer</span>
-                </Button>
-              </form>
+              <InlineActionButton
+                action={markAnswered.bind(null, post.id, course.id, reply.id)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold text-emerald-700 hover:text-emerald-800"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Mark as accepted answer</span>
+              </InlineActionButton>
             )}
             {canDeleteReply && !isDeleted && (
-              <form action={deleteReply.bind(null, reply.id, course.id) as unknown as (formData: FormData) => Promise<void>}>
-                <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700 flex items-center gap-1">
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete reply</span>
-                </Button>
-              </form>
+              <InlineActionButton
+                action={deleteReply.bind(null, reply.id, course.id)}
+                requireConfirm
+                confirmText="Confirm delete"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete reply</span>
+              </InlineActionButton>
             )}
             {isDeleted && access.isModerator && (
-              <form action={restoreReply.bind(null, reply.id, course.id) as unknown as (formData: FormData) => Promise<void>}>
-                <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
-                  Restore reply
-                </Button>
-              </form>
+              <InlineActionButton
+                action={restoreReply.bind(null, reply.id, course.id)}
+                className="inline-flex items-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold"
+              >
+                Restore reply
+              </InlineActionButton>
             )}
           </div>
         </CardContent>
@@ -271,41 +276,48 @@ export default async function StudentCommunityPostPage({ params, searchParams }:
               <EditPostToggle postId={post.id} courseId={course.id} title={post.title} body={post.body} />
             )}
             {!post.deleted_at && canMarkAnswered && post.is_answered && (
-              <form action={markAnswered.bind(null, post.id, course.id, null) as unknown as (formData: FormData) => Promise<void>}>
-                <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold flex items-center gap-1">
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Reopen discussion</span>
-                </Button>
-              </form>
+              <InlineActionButton
+                action={markAnswered.bind(null, post.id, course.id, null)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Reopen discussion</span>
+              </InlineActionButton>
             )}
             {access.isModerator && (
               <>
-                <form action={pinPost.bind(null, post.id, course.id) as unknown as (formData: FormData) => Promise<void>}>
-                  <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
-                    {post.is_pinned ? 'Unpin' : 'Pin'}
-                  </Button>
-                </form>
-                <form action={lockPost.bind(null, post.id, course.id) as unknown as (formData: FormData) => Promise<void>}>
-                  <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
-                    {post.is_locked ? 'Unlock' : 'Lock'}
-                  </Button>
-                </form>
+                <InlineActionButton
+                  action={pinPost.bind(null, post.id, course.id)}
+                  className="inline-flex items-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold"
+                >
+                  {post.is_pinned ? 'Unpin' : 'Pin'}
+                </InlineActionButton>
+                <InlineActionButton
+                  action={lockPost.bind(null, post.id, course.id)}
+                  className="inline-flex items-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold"
+                >
+                  {post.is_locked ? 'Unlock' : 'Lock'}
+                </InlineActionButton>
               </>
             )}
             {canDeletePost && !post.deleted_at && (
-              <form action={deletePost.bind(null, post.id, course.id, true) as unknown as (formData: FormData) => Promise<void>}>
-                <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700 flex items-center gap-1">
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete post</span>
-                </Button>
-              </form>
+              <InlineActionButton
+                action={deletePost.bind(null, post.id, course.id, true)}
+                requireConfirm
+                confirmText="Confirm delete"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold text-red-600 hover:text-red-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete post</span>
+              </InlineActionButton>
             )}
             {post.deleted_at && access.isModerator && (
-              <form action={restorePost.bind(null, post.id, course.id) as unknown as (formData: FormData) => Promise<void>}>
-                <Button type="submit" variant="outline" className="text-[11px] py-1.5 px-3 font-bold">
-                  Restore post
-                </Button>
-              </form>
+              <InlineActionButton
+                action={restorePost.bind(null, post.id, course.id)}
+                className="inline-flex items-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] py-1.5 px-3 font-bold"
+              >
+                Restore post
+              </InlineActionButton>
             )}
           </div>
         </CardContent>

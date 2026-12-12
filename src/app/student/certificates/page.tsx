@@ -4,6 +4,8 @@ import { redirect } from 'next/navigation';
 import { Award, Lock, CheckCircle2, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 
+import { issueCertificate } from '@/lib/certificates';
+
 export default async function StudentCertificatesPage() {
   const supabase = await createClient();
   const {
@@ -19,6 +21,27 @@ export default async function StudentCertificatesPage() {
     .single();
 
   const certificatesEnabled = settings?.certificates_enabled ?? false;
+
+  // Backfill certificates for students who completed courses before
+  // certificates_enabled was turned on (skips revoked & existing certs).
+  if (certificatesEnabled) {
+    const { data: completions } = await supabase
+      .from('course_completions')
+      .select('course_id')
+      .eq('student_id', user.id);
+
+    // Pre-filter completions that already have a certificate row so a
+    // normal page load does no sequential write-work.
+    const { data: existingCerts } = await supabase
+      .from('certificates')
+      .select('course_id')
+      .eq('student_id', user.id);
+    const certifiedCourseIds = new Set((existingCerts || []).map((c) => c.course_id));
+    for (const completion of completions || []) {
+      if (certifiedCourseIds.has(completion.course_id)) continue;
+      await issueCertificate(user.id, completion.course_id);
+    }
+  }
 
   // Fetch student certificates
   const { data: certificates } = await supabase

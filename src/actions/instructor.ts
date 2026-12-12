@@ -2,18 +2,31 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
 import { requireCourseAccess } from '@/lib/roles';
+import type { FormActionState } from './admin';
 
 export async function createAssessment(formData: FormData) {
-  const courseId = formData.get('courseId') as string;
-  const title = formData.get('title') as string;
-  const description = formData.get('description') as string;
-  const passMark = parseInt(formData.get('passMark') as string) || 70;
-  const timeLimit = parseInt(formData.get('timeLimit') as string) || null;
-  const maxAttempts = parseInt(formData.get('maxAttempts') as string) || null;
+  const courseId = (formData.get('courseId') as string)?.trim();
+  const title = (formData.get('title') as string)?.trim();
+  const description = (formData.get('description') as string)?.trim() || null;
+  const passMark = parseInt(formData.get('passMark') as string, 10) || 70;
+  const timeLimit = parseInt(formData.get('timeLimit') as string, 10) || null;
+  const maxAttempts = parseInt(formData.get('maxAttempts') as string, 10) || null;
 
   if (!courseId || !title) {
     return { error: 'Course and title are required' };
+  }
+  // Server-side bounds (form min/max are client-only; no DB CHECK):
+  // a pass mark above 100 would create an unpassable assessment.
+  if (!Number.isInteger(passMark) || passMark < 1 || passMark > 100) {
+    return { error: 'Pass mark must be between 1 and 100' };
+  }
+  if (timeLimit !== null && (!Number.isInteger(timeLimit) || timeLimit < 1)) {
+    return { error: 'Time limit must be a positive number of minutes' };
+  }
+  if (maxAttempts !== null && (!Number.isInteger(maxAttempts) || maxAttempts < 1)) {
+    return { error: 'Max attempts must be a positive number' };
   }
 
   // Instructors may create assessments only for their own courses;
@@ -39,6 +52,23 @@ export async function createAssessment(formData: FormData) {
 
   revalidatePath('/instructor/assessments');
   return { success: true, assessmentId: assessment.id };
+}
+
+export async function createAssessmentAction(
+  _prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  try {
+    const res = await createAssessment(formData);
+    if (res && 'error' in res && res.error) {
+      return { error: res.error };
+    }
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : 'Could not create the assessment.',
+    };
+  }
+  redirect('/instructor/assessments');
 }
 
 export async function addQuestion(assessmentId: string, questionData: {

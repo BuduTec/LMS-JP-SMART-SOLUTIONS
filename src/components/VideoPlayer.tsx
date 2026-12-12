@@ -1,16 +1,14 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 
 // Lesson videos are hosted on YouTube (Unlisted) — decision 9 Dec 2026.
 // The player fetches the video ID and embed URL from /api/video/token,
 // which only releases them to authorised users (active enrolment, free
-// preview, or admin/instructor). The ID is never baked into the page
-// markup. See the token route's comment for the honest limit: this gates
-// delivery of the ID, not use of it — a student who has the ID can share
-// or download the video.
+// preview, or admin/instructor). Playback progress is synced periodically
+// via YouTube's postMessage API (`enablejsapi=1`) to /api/video/progress.
 interface VideoPlayerProps {
   lessonId: string;
   initialPosition?: number;
@@ -23,6 +21,9 @@ interface TokenResponse {
   embedUrl: string;
 }
 
+const YOUTUBE_EMBED_ORIGIN = 'https://www.youtube-nocookie.com';
+const PROGRESS_INTERVAL_MS = 15_000;
+
 export function VideoPlayer({
   lessonId,
   initialPosition = 0,
@@ -32,17 +33,78 @@ export function VideoPlayer({
   const [embedUrl, setEmbedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const progressTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const handshakeReceivedRef = useRef(false);
+  const currentPositionRef = useRef<number>(Math.max(0, Math.floor(initialPosition)));
+  const lastSavedPositionRef = useRef<number>(-1);
+  const watchSecondsRef = useRef<number>(0);
+  const lastSavedWatchRef = useRef<number>(0);
+  const playSegmentStartRef = useRef<number | null>(null);
+  const isPlayingRef = useRef<boolean>(false);
+
+  const flushWatchAccumulator = useCallback(() => {
+    if (playSegmentStartRef.current !== null) {
+      const elapsed = Math.max(0, (Date.now() - playSegmentStartRef.current) / 1000);
+      watchSecondsRef.current += elapsed;
+      playSegmentStartRef.current = isPlayingRef.current ? Date.now() : null;
+    }
+  }, []);
+
+  const sendProgress = useCallback(
+    async (keepalive = false) => {
+      flushWatchAccumulator();
+      const pos = Math.max(0, Math.round(currentPositionRef.current));
+      const watch = Math.max(0, Math.round(watchSecondsRef.current));
+
+      if (
+        pos === lastSavedPositionRef.current &&
+        watch <= lastSavedWatchRef.current
+      ) {
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/video/progress', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive,
+          body: JSON.stringify({
+            lessonId,
+            courseId,
+            positionSeconds: pos,
+            durationSeconds: watch,
+          }),
+        });
+        // Only mark saved on success, so a failed send retries on the
+        // next interval/state change instead of being deduped away.
+        if (res.ok) {
+          lastSavedPositionRef.current = pos;
+          lastSavedWatchRef.current = watch;
+        }
+      } catch {
+        // Non-blocking telemetry: retry on next interval/state change.
+      }
+    },
+    [courseId, flushWatchAccumulator, lessonId]
+  );
 
   // Fetch video on mount
   useEffect(() => {
     let isMounted = true;
+    handshakeReceivedRef.current = false;
+    currentPositionRef.current = Math.max(0, Math.floor(initialPosition));
+    lastSavedPositionRef.current = -1;
+    watchSecondsRef.current = 0;
+    lastSavedWatchRef.current = 0;
+    playSegmentStartRef.current = null;
+    isPlayingRef.current = false;
 
     async function fetchVideo() {
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`/api/video/token?lessonId=${lessonId}`);
+        const res = await fetch(`/api/video/token?lessonId=${encodeURIComponent(lessonId)}`);
         const data: Partial<TokenResponse> & { error?: string } = await res.json();
 
         if (!res.ok) {
@@ -54,7 +116,11 @@ export function VideoPlayer({
         }
 
         if (isMounted) {
-          setEmbedUrl(data.embedUrl);
+          const url = new URL(data.embedUrl);
+          if (typeof window !== 'undefined') {
+            url.searchParams.set('origin', window.location.origin);
+          }
+          setEmbedUrl(url.toString());
           setLoading(false);
         }
       } catch (err: unknown) {
@@ -71,11 +137,115 @@ export function VideoPlayer({
 
     return () => {
       isMounted = false;
-      if (progressTimerRef.current) {
-        clearInterval(progressTimerRef.current);
+    };
+  }, [initialPosition, lessonId]);
+
+  const sendListeningHandshake = useCallback(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(
+        JSON.stringify({ event: 'listening', id: lessonId, channel: 'widget' }),
+        YOUTUBE_EMBED_ORIGIN
+      );
+    } catch {
+      // Ignore cross-origin timing errors while iframe is loading.
+    }
+  }, [lessonId]);
+
+  // Listen to YouTube postMessage events + periodically flush progress.
+  useEffect(() => {
+    if (!embedUrl) return;
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== YOUTUBE_EMBED_ORIGIN) return;
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
+
+      let payload: unknown = event.data;
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload);
+        } catch {
+          return;
+        }
+      }
+      if (!payload || typeof payload !== 'object') return;
+      const msg = payload as {
+        event?: string;
+        info?: {
+          currentTime?: number;
+          playerState?: number;
+        };
+      };
+
+      if (msg.event === 'infoDelivery' || msg.event === 'onReady') {
+        handshakeReceivedRef.current = true;
+      }
+
+      if (msg.event === 'infoDelivery' && msg.info) {
+        if (
+          typeof msg.info.currentTime === 'number' &&
+          Number.isFinite(msg.info.currentTime) &&
+          msg.info.currentTime >= 0
+        ) {
+          currentPositionRef.current = msg.info.currentTime;
+        }
+
+        if (typeof msg.info.playerState === 'number') {
+          const state = msg.info.playerState;
+          if (state === 1) {
+            // Playing
+            if (!isPlayingRef.current) {
+              isPlayingRef.current = true;
+              playSegmentStartRef.current = Date.now();
+            }
+          } else {
+            // Paused (2), Ended (0), Buffering (3), etc.
+            if (isPlayingRef.current) {
+              isPlayingRef.current = false;
+              flushWatchAccumulator();
+              if (state === 2 || state === 0) {
+                void sendProgress(false);
+              }
+            }
+          }
+        }
       }
     };
-  }, [lessonId]);
+
+    window.addEventListener('message', handleMessage);
+
+    const handshakeRetry = setInterval(() => {
+      if (!handshakeReceivedRef.current) {
+        sendListeningHandshake();
+      }
+    }, 1000);
+
+    const progressTimer = setInterval(() => {
+      if (isPlayingRef.current) {
+        void sendProgress(false);
+      }
+    }, PROGRESS_INTERVAL_MS);
+
+    const handlePageHide = () => {
+      if (isPlayingRef.current) {
+        isPlayingRef.current = false;
+      }
+      void sendProgress(true);
+    };
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.removeEventListener('pagehide', handlePageHide);
+      clearInterval(handshakeRetry);
+      clearInterval(progressTimer);
+      if (isPlayingRef.current) {
+        isPlayingRef.current = false;
+      }
+      void sendProgress(true);
+    };
+  }, [embedUrl, flushWatchAccumulator, sendListeningHandshake, sendProgress]);
 
   if (loading) {
     return (
@@ -106,14 +276,19 @@ export function VideoPlayer({
   }
 
   const start = Math.floor(initialPosition);
-  const src = start > 0 ? `${embedUrl}&start=${start}` : embedUrl;
+  const srcUrl = new URL(embedUrl);
+  if (start > 0) {
+    srcUrl.searchParams.set('start', String(start));
+  }
 
   return (
     <div className="relative aspect-video w-full bg-black group overflow-hidden select-none">
       {/* YouTube IFrame Player (privacy-enhanced mode) */}
       <iframe
-        src={src}
+        ref={iframeRef}
+        src={srcUrl.toString()}
         title="Lesson Video"
+        onLoad={sendListeningHandshake}
         className="w-full h-full border-0 absolute inset-0"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
         allowFullScreen

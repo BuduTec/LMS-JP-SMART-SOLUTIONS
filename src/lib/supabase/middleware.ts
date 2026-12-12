@@ -1,25 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 
-// Paths that are public, and thus reachable without a session.
-// Everything else must have a Supabase session (route guards below).
-const PUBLIC_PATHS = [
-  '/',
-  '/courses',
-  '/login',
-  '/signup',
-  '/forgot-password',
-  '/reset-password',
-  '/pricing',
-  '/about',
-  '/contact',
-  '/faq',
-  '/terms',
-  '/privacy',
-  '/blog',
-  '/privacy-policy',
-];
-
 // Prefixes for route groups that require a session.
 // Any unauthenticated request here is redirected to the login page.
 const PROTECTED_PREFIXES = [
@@ -30,12 +11,36 @@ const PROTECTED_PREFIXES = [
   '/assessment',
 ];
 
-function isPublicPath(pathname: string): boolean {
-  if (PUBLIC_PATHS.includes(pathname)) return true;
-  if (pathname.startsWith('/courses/')) return true;
-  if (pathname.startsWith('/blog/')) return true;
-  return false;
+const MAINTENANCE_BYPASS_PATHS = [
+  '/login',
+  '/confirm',
+  '/forgot-password',
+  '/reset-password',
+  '/verify-email',
+  '/maintenance',
+  '/robots.txt',
+  '/sitemap.xml',
+  '/opengraph-image',
+];
+
+const MAINTENANCE_BYPASS_PREFIXES = [
+  '/api/auth',
+  '/api/payments/webhook',
+];
+
+function isMaintenanceBypass(pathname: string): boolean {
+  if (MAINTENANCE_BYPASS_PATHS.includes(pathname)) return true;
+  // Segment-boundary match: '/api/auth' must not bypass '/api/authXYZ'.
+  return MAINTENANCE_BYPASS_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
 }
+
+// Brief module-level cache so maintenance enforcement does not add a
+// platform_settings round-trip to every non-admin request. Toggling
+// maintenance takes effect within the TTL.
+let maintenanceCache: { value: boolean; expiresAt: number } | null = null;
+const MAINTENANCE_CACHE_TTL_MS = 30_000;
 
 /**
  * Content-Security-Policy with a per-request nonce (security fix, 11 Dec 2026).
@@ -53,8 +58,7 @@ function isPublicPath(pathname: string): boolean {
  * - Supabase (API/Auth/Storage): wloxgtyqwktyksgqiitu.supabase.co
  * - Paystack inline checkout: js.paystack.co (script), checkout.paystack.com
  *   (payment iframe), api.paystack.co (gateway API)
- * - Cloudflare Stream player: iframe.videodelivery.net (frame),
- *   videodelivery.net / *.cloudflarestream.com (media/posters)
+ * - YouTube embeds: www.youtube-nocookie.com (frame)
  * - Images: images.unsplash.com (default course art), Supabase storage,
  *   plus admin-controlled image_url / avatar_url values, which can point at
  *   any HTTPS host — hence `https:` on img-src (images cannot execute code).
@@ -65,21 +69,23 @@ function isPublicPath(pathname: string): boolean {
  *   'self'` in this CSP instead (one consistent mechanism, no conflicts).
  */
 function buildContentSecurityPolicy(nonce: string): string {
-  return [
+  const directives = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' https://js.paystack.co`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
     "connect-src 'self' https://wloxgtyqwktyksgqiitu.supabase.co https://api.paystack.co",
-    "frame-src 'self' https://www.youtube-nocookie.com https://iframe.videodelivery.net https://checkout.paystack.com",
-    "media-src 'self' https://videodelivery.net https://*.cloudflarestream.com",
+    "frame-src 'self' https://www.youtube-nocookie.com https://checkout.paystack.com",
+    "media-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
     "frame-ancestors 'self'",
     'upgrade-insecure-requests',
-  ].join('; ');
+  ];
+
+  return directives.join('; ');
 }
 
 export async function updateSession(request: NextRequest) {
@@ -109,12 +115,9 @@ export async function updateSession(request: NextRequest) {
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   // Fail closed (audit, fixed 4 Dec 2026): when Supabase is not
-  // configured the middleware must NOT pass requests through untouched —
-  // the server/client/callback paths all throw in that state, so the
-  // middleware did the same by silently letting unauthenticated traffic
-  // reach protected routes. Deny with 503 instead. The live deployment
-  // always has these variables set; this path only fires on a broken
-  // deployment, where refusing traffic is the safe behaviour.
+  // configured the middleware must NOT pass requests through untouched.
+  // Deny with 503 instead; the live deployment always has these
+  // variables set, so this only fires on a broken deployment.
   if (!url || !anonKey) {
     return withCsp(
       new NextResponse(
@@ -132,7 +135,7 @@ export async function updateSession(request: NextRequest) {
         return request.cookies.getAll();
       },
       setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
-        cookiesToSet.forEach(({ name, value, options }) =>
+        cookiesToSet.forEach(({ name, value }) =>
           request.cookies.set(name, value)
         );
         supabaseResponse = nextResponse();
@@ -181,6 +184,63 @@ export async function updateSession(request: NextRequest) {
       return withCsp(response);
     }
     profileRole = profile?.role;
+  }
+
+  // Maintenance mode (Batch 5, F): when platform_settings.maintenance_mode is
+  // enabled, non-admin traffic receives HTTP 503 (maintenance screen or JSON
+  // on /api/*). Admins / super_admins, auth routes, and payment webhooks pass
+  // through so administrators are never locked out and pending webhooks settle.
+  const isAdminUser = profileRole === 'admin' || profileRole === 'super_admin';
+  if (!isAdminUser && !isMaintenanceBypass(pathname)) {
+    let maintenanceMode: boolean;
+    if (maintenanceCache && maintenanceCache.expiresAt > Date.now()) {
+      maintenanceMode = maintenanceCache.value;
+    } else {
+      const { data: settingsRow, error: settingsError } = await supabase
+        .from('platform_settings')
+        .select('maintenance_mode')
+        .eq('id', 1)
+        .maybeSingle();
+      if (settingsError) {
+        // Fail open (a settings read failure must not take the whole
+        // platform down), but never silently.
+        console.error('maintenance_mode check failed', settingsError);
+        maintenanceMode = false;
+      } else {
+        maintenanceMode = settingsRow?.maintenance_mode === true;
+        maintenanceCache = {
+          value: maintenanceMode,
+          expiresAt: Date.now() + MAINTENANCE_CACHE_TTL_MS,
+        };
+      }
+    }
+
+    if (maintenanceMode) {
+      if (pathname.startsWith('/api/')) {
+        const apiRes = NextResponse.json(
+          { error: 'Platform is currently undergoing scheduled maintenance.' },
+          { status: 503, headers: { 'Retry-After': '600' } }
+        );
+        for (const cookie of supabaseResponse.cookies.getAll()) {
+          apiRes.cookies.set(cookie);
+        }
+        return withCsp(apiRes);
+      }
+
+      const headers = new Headers(request.headers);
+      headers.set('x-nonce', nonce);
+      const maintenanceUrl = request.nextUrl.clone();
+      maintenanceUrl.pathname = '/maintenance';
+      const maintenanceRes = NextResponse.rewrite(maintenanceUrl, {
+        request: { headers },
+        status: 503,
+      });
+      for (const cookie of supabaseResponse.cookies.getAll()) {
+        maintenanceRes.cookies.set(cookie);
+      }
+      maintenanceRes.headers.set('Retry-After', '600');
+      return withCsp(maintenanceRes);
+    }
   }
 
   if (user && (pathname.startsWith('/admin') || pathname.startsWith('/instructor'))) {
