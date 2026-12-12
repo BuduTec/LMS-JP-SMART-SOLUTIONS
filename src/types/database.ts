@@ -4,6 +4,8 @@
 // machine, so the file could not be regenerated here). The live database
 // is the source of truth; the next regeneration will produce the same
 // field, so this edit is safe to overwrite.
+// Hand edit 12 Dec 2026: email_deliveries added to match migration
+// 20261212000004_email_delivery_log.sql.
 export type Json =
   | string
   | number
@@ -933,6 +935,56 @@ export type Database = {
           {
             foreignKeyName: "video_access_logs_student_id_fkey"
             columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      email_deliveries: {
+        Row: {
+          attempts: number
+          created_at: string
+          error_message: string | null
+          event_key: string
+          id: string
+          provider_id: string | null
+          recipient_email: string
+          status: string
+          template: string
+          updated_at: string
+          user_id: string | null
+        }
+        Insert: {
+          attempts?: number
+          created_at?: string
+          error_message?: string | null
+          event_key: string
+          id?: string
+          provider_id?: string | null
+          recipient_email: string
+          status?: string
+          template: string
+          updated_at?: string
+          user_id?: string | null
+        }
+        Update: {
+          attempts?: number
+          created_at?: string
+          error_message?: string | null
+          event_key?: string
+          id?: string
+          provider_id?: string | null
+          recipient_email?: string
+          status?: string
+          template?: string
+          updated_at?: string
+          user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "email_deliveries_user_id_fkey"
+            columns: ["user_id"]
             isOneToOne: false
             referencedRelation: "profiles"
             referencedColumns: ["id"]

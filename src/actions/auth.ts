@@ -3,6 +3,7 @@
 import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
 import { z } from 'zod';
+import { sendWelcomeEmail } from '@/lib/email';
 
 const SignInSchema = z.object({
   email: z.string().email('Please enter a valid email address'),
@@ -133,6 +134,16 @@ export async function signUp(prevState: any, formData: FormData) {
       // 23505 = profile already exists; anything else is surfaced.
       if (profileError && profileError.code !== '23505') {
         return { error: profileError.message || 'Could not create your profile. Please try again.' };
+      }
+      if (!profileError) {
+        const welcomeResult = await sendWelcomeEmail(
+          data.user.email ?? email,
+          fullName,
+          { userId: data.user.id, eventKey: `welcome:${data.user.id}` }
+        );
+        if (!welcomeResult.success) {
+          console.error('[auth] Welcome email failed after signup:', welcomeResult.error);
+        }
       }
     } catch {
       return { error: 'Could not create your profile. Please try again.' };

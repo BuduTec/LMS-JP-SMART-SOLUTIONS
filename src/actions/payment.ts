@@ -7,6 +7,7 @@ import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { logPaymentEvent } from '@/lib/payment-audit';
 import { notifyUsers } from '@/lib/notifications';
+import { sendEnrolmentEmail, sendPaymentConfirmation } from '@/lib/email';
 import {
   resolveCoursePrice,
   isCourseCurrency,
@@ -280,6 +281,29 @@ export async function initiatePayment(
       },
       { eventKey: `payment:${payment.id}:confirmed` }
     );
+
+    const { data: studentProfile } = await adminSupabase
+      .from('profiles')
+      .select('email, full_name')
+      .eq('id', user.id)
+      .maybeSingle();
+    const recipientEmail = studentProfile?.email || user.email;
+    const recipientName =
+      studentProfile?.full_name ||
+      (user.user_metadata?.full_name as string | undefined) ||
+      recipientEmail?.split('@')[0] ||
+      'Student';
+    if (recipientEmail) {
+      const enrolEmailRes = await sendEnrolmentEmail(
+        recipientEmail,
+        recipientName,
+        course.title,
+        { userId: user.id, courseId, eventKey: `enrolment:payment:${payment.id}` }
+      );
+      if (!enrolEmailRes.success) {
+        console.error('[payment] Failed to send free-discount enrolment email:', enrolEmailRes.error);
+      }
+    }
 
     revalidatePath('/student/courses');
     revalidatePath(`/courses/${courseId}`);
@@ -631,6 +655,38 @@ export async function verifyPayment(reference: string) {
     },
     { eventKey: `payment:${payment.id}:confirmed` }
   );
+
+  const { data: studentProfile } = await adminSupabase
+    .from('profiles')
+    .select('email, full_name')
+    .eq('id', payment.student_id)
+    .maybeSingle();
+  if (studentProfile?.email) {
+    const studentName =
+      studentProfile.full_name || studentProfile.email.split('@')[0] || 'Student';
+    const [receiptRes, enrolEmailRes] = await Promise.all([
+      sendPaymentConfirmation(
+        studentProfile.email,
+        studentName,
+        courseTitle,
+        Number(payment.amount),
+        reference,
+        payment.currency,
+        { userId: payment.student_id, eventKey: `payment:${payment.id}` }
+      ),
+      sendEnrolmentEmail(studentProfile.email, studentName, courseTitle, {
+        userId: payment.student_id,
+        courseId: payment.course_id,
+        eventKey: `enrolment:payment:${payment.id}`,
+      }),
+    ]);
+    if (!receiptRes.success) {
+      console.error('[payment] Failed to send payment receipt email:', receiptRes.error);
+    }
+    if (!enrolEmailRes.success) {
+      console.error('[payment] Failed to send enrolment email:', enrolEmailRes.error);
+    }
+  }
 
   revalidatePath('/student/courses');
   revalidatePath(`/courses/${payment.course_id}`);

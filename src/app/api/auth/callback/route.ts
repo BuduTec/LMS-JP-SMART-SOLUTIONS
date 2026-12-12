@@ -1,6 +1,7 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { type NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
+import { sendWelcomeEmail } from '@/lib/email';
 
 export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
@@ -72,7 +73,7 @@ export async function GET(request: NextRequest) {
               (user.user_metadata?.full_name as string | undefined) ||
               (user.user_metadata?.name as string | undefined) ||
               user.email.split('@')[0];
-            await admin.from('profiles').insert({
+            const { error: insertError } = await admin.from('profiles').insert({
               id: user.id,
               email: user.email,
               full_name: fullName,
@@ -80,6 +81,18 @@ export async function GET(request: NextRequest) {
               is_active: true,
               email_verified: true,
             });
+            if (!insertError) {
+              const welcomeResult = await sendWelcomeEmail(user.email, fullName, {
+                userId: user.id,
+                eventKey: `welcome:${user.id}`,
+              });
+              if (!welcomeResult.success) {
+                console.error(
+                  '[auth/callback] Welcome email failed after OAuth signup:',
+                  welcomeResult.error
+                );
+              }
+            }
           }
         }
       } catch {
