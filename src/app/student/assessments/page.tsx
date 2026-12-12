@@ -34,13 +34,17 @@ export default async function StudentAssessmentsListPage() {
         course:courses(title),
         attempts:assessment_attempts(
           id,
+          student_id,
           score,
           passed,
           submitted_at
         )
       `)
       .in('course_id', courseIds)
-      .eq('is_published', true);
+      .eq('is_published', true)
+      // Embedded attempts must be the caller's own — without this the
+      // embed returns every student's attempts visible under RLS.
+      .eq('attempts.student_id', user.id);
 
     assessments = data || [];
   }
