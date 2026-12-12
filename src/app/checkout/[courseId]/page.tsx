@@ -155,10 +155,28 @@ export default function CheckoutPage() {
 
     setInitiating(true);
     try {
-      const initResult = await initiatePayment(courseId, appliedDiscount?.code, currency);
+      const initResult = await initiatePayment(
+        courseId,
+        appliedDiscount?.code,
+        availableCurrencies.length > 0 ? currency : undefined
+      );
 
-      if (initResult.error || !initResult.reference) {
-        toast.error(initResult.error || 'Failed to initialize payment transaction');
+      if ('error' in initResult && initResult.error) {
+        toast.error(initResult.error);
+        setInitiating(false);
+        return;
+      }
+
+      // 100% discount: the server already granted the enrolment.
+      // Never open Paystack for a zero amount.
+      if ('freeEnrolment' in initResult && initResult.freeEnrolment) {
+        toast.success('Enrolment confirmed. Welcome to the course!');
+        router.push(`/student/courses/${courseId}`);
+        return;
+      }
+
+      if (!('reference' in initResult) || !initResult.reference) {
+        toast.error('Failed to initialize payment transaction');
         setInitiating(false);
         return;
       }
@@ -213,6 +231,8 @@ export default function CheckoutPage() {
     ? appliedDiscount.amount
     : priceInCurrency;
   const originalAmount = priceInCurrency;
+  const hasAvailablePrice =
+    availableCurrencies.length > 0 && priceInCurrency > 0;
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -419,12 +439,19 @@ export default function CheckoutPage() {
                   className="w-full"
                   size="lg"
                   onClick={handlePaystackPayment}
-                  disabled={processing || initiating}
+                  disabled={processing || initiating || !hasAvailablePrice}
                 >
                   {initiating ? (
                     <>
                       <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                       Initializing payment...
+                    </>
+                  ) : !hasAvailablePrice ? (
+                    <>Course pricing unavailable</>
+                  ) : finalAmount === 0 ? (
+                    <>
+                      <CheckCircle2 className="h-4 w-4 mr-2" />
+                      Complete Free Enrolment
                     </>
                   ) : (
                     <>
