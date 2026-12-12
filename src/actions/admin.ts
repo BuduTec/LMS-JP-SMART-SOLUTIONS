@@ -584,7 +584,7 @@ export async function revokeEnrolment(
   const supabase = await createClient();
   const { data: enrolment } = await supabase
     .from('enrolments')
-    .select('id, student_id, course_id, is_active, student:profiles(full_name, email), course:courses(title)')
+    .select('id, student_id, course_id, is_active, student:profiles!enrolments_student_id_fkey(full_name, email), course:courses(title)')
     .eq('id', enrolmentId)
     .maybeSingle();
   if (!enrolment) {

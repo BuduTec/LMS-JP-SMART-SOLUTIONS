@@ -7,11 +7,15 @@ import { RevokeEnrolmentForm } from '@/components/admin/RevokeEnrolmentForm';
 export default async function AdminEnrolmentsPage() {
   const supabase = await createClient();
 
+  // The `!enrolments_student_id_fkey` pin is required: enrolments has
+  // TWO foreign keys to profiles (student_id and enrolled_by), so a bare
+  // `student:profiles(...)` embed fails with PostgREST PGRST201 and the
+  // page silently renders the empty state. Do not remove the pin.
   const { data: dbEnrolments } = await supabase
     .from('enrolments')
     .select(`
       *,
-      student:profiles(id, full_name, email),
+      student:profiles!enrolments_student_id_fkey(id, full_name, email),
       course:courses(id, title)
     `)
     .order('enrolled_at', { ascending: false });
