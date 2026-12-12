@@ -59,9 +59,18 @@ function GoogleSignInButton({ redirect }: { redirect: string }) {
   );
 }
 
+function sanitizeRedirectPath(value: string | null): string {
+  const fallback = '/student/dashboard';
+  if (!value || value !== value.trim()) return fallback;
+  if (/[\u0000-\u001f\u007f\\\s]/.test(value)) return fallback;
+  if (!value.startsWith('/') || value.startsWith('//')) return fallback;
+  if (/^\/%(2f|5c)/i.test(value)) return fallback;
+  return value;
+}
+
 function LoginForm() {
   const searchParams = useSearchParams();
-  const redirectUrl = searchParams.get('redirect') || '/student/dashboard';
+  const redirectUrl = sanitizeRedirectPath(searchParams.get('redirect'));
   const errorParam = searchParams.get('error');
   const disabledParam = searchParams.get('disabled');
 

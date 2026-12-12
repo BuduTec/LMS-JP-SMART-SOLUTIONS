@@ -15,6 +15,10 @@ interface InstructorEditCourseProps {
 export default async function InstructorEditCoursePage({ params }: InstructorEditCourseProps) {
   const { id } = await params;
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) notFound();
 
   const { data: courseData } = await supabase
     .from('courses')
@@ -34,7 +38,8 @@ export default async function InstructorEditCoursePage({ params }: InstructorEdi
       )
     `)
     .eq('id', id)
-    .single();
+    .eq('instructor_id', user.id)
+    .maybeSingle();
 
   if (!courseData) notFound();
 

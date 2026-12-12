@@ -7,12 +7,18 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const token_hash = searchParams.get('token_hash');
   const type = searchParams.get('type') as EmailOtpType | null;
-  const next = searchParams.get('next') ?? '/student/dashboard';
+  const rawNext = searchParams.get('next');
+  const next =
+    rawNext &&
+    rawNext === rawNext.trim() &&
+    !/[\u0000-\u001f\u007f\\\s]/.test(rawNext) &&
+    rawNext.startsWith('/') &&
+    !rawNext.startsWith('//') &&
+    !/^\/%(2f|5c)/i.test(rawNext)
+      ? rawNext
+      : '/student/dashboard';
 
-  const redirectTo = request.nextUrl.clone();
-  redirectTo.pathname = next;
-  redirectTo.searchParams.delete('token_hash');
-  redirectTo.searchParams.delete('type');
+  const redirectTo = new URL(next, request.nextUrl.origin);
 
   if (token_hash && type) {
     // Fail closed (audit, 7 Dec 2026): getSupabaseConfig() throws when
@@ -21,15 +27,20 @@ export async function GET(request: NextRequest) {
     // so every confirmation failed with a misleading error instead of a
     // clear configuration error. That fallback is deleted.
     const { url, anonKey } = getSupabaseConfig();
+    // Session cookies from verifyOtp must be forwarded onto the
+    // redirect response, or the user lands logged out (the old code
+    // only set them on the request, which is discarded).
+    const cookiesToForward: { name: string; value: string; options: CookieOptions }[] = [];
     const supabase = createServerClient(url, anonKey, {
       cookies: {
         getAll() {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value)
-          );
+          cookiesToSet.forEach((cookie) => {
+            request.cookies.set(cookie.name, cookie.value);
+            cookiesToForward.push(cookie);
+          });
         },
       },
     });
@@ -40,12 +51,18 @@ export async function GET(request: NextRequest) {
     });
 
     if (!error) {
-      redirectTo.searchParams.delete('next');
-      return NextResponse.redirect(redirectTo);
+      const response = NextResponse.redirect(redirectTo);
+      cookiesToForward.forEach(({ name, value, options }) =>
+        response.cookies.set(name, value, options)
+      );
+      return response;
     }
   }
 
-  // Return the user to an error page with instructions
-  redirectTo.pathname = '/login?error=email-confirmation-failed';
-  return NextResponse.redirect(redirectTo);
+  // Return the user to an error page with instructions. Build the URL
+  // properly: assigning '/login?error=...' to pathname encoded the '?'
+  // and produced a 404 path.
+  return NextResponse.redirect(
+    new URL('/login?error=email-confirmation-failed', request.nextUrl.origin)
+  );
 }

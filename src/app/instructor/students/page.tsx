@@ -5,17 +5,31 @@ import { formatDate } from '@/lib/utils';
 
 export default async function InstructorStudentsPage() {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  const { data: enrolments } = await supabase
-    .from('enrolments')
-    .select(`
-      *,
-      student:profiles!enrolments_student_id_fkey(full_name, email, phone),
-      course:courses(title)
-    `)
-    .eq('is_active', true)
-    .or(notExpiredFilter())
-    .order('enrolled_at', { ascending: false });
+  // Only students actively enrolled (and not expired) in this
+  // instructor's own courses. The RLS hardening migration grants
+  // instructors SELECT on exactly those enrolments/profiles.
+  const { data: ownCourses } = user
+    ? await supabase.from('courses').select('id').eq('instructor_id', user.id)
+    : { data: [] as { id: string }[] };
+  const ownCourseIds = (ownCourses || []).map((c) => c.id);
+
+  const { data: enrolments } = ownCourseIds.length
+    ? await supabase
+        .from('enrolments')
+        .select(`
+          *,
+          student:profiles!enrolments_student_id_fkey(full_name, email, phone),
+          course:courses(title)
+        `)
+        .in('course_id', ownCourseIds)
+        .eq('is_active', true)
+        .or(notExpiredFilter())
+        .order('enrolled_at', { ascending: false })
+    : { data: [] as any[] };
 
   return (
     <div className="space-y-6">
@@ -37,6 +51,13 @@ export default async function InstructorStudentsPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
+            {(enrolments || []).length === 0 && (
+              <tr>
+                <td colSpan={4} className="p-6 text-center text-jpmuted">
+                  No active students in your assigned courses yet.
+                </td>
+              </tr>
+            )}
             {(enrolments || []).map((e: any) => (
               <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
                 <td className="p-4 pl-5">

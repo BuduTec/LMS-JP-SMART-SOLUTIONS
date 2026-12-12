@@ -24,6 +24,12 @@ import { writeAuditLog } from '@/lib/audit';
  */
 export type FormActionState = { error?: string; success?: string };
 
+/** Admin/super_admin only. Instructors must never reach pricing,
+ *  publication status, or community talk settings (Batch 3 audit). */
+async function requireAdmin() {
+  return requireRole(['admin', 'super_admin']);
+}
+
 /**
  * Exported audit-log action (audit fix, 4 Dec 2026).
  *
@@ -155,6 +161,9 @@ async function syncCoursePrices(
   priceUSD: number | null,
   priceNGN: number | null
 ): Promise<string | null> {
+  // Defence in depth: pricing writes are admin-only even if a future
+  // caller forgets to check (RLS course_prices_admin_all is the backstop).
+  await requireAdmin();
   const rows: { course_id: string; currency: string; amount: number }[] = [];
   if (priceUSD !== null) {
     rows.push({ course_id: courseId, currency: 'USD', amount: priceUSD });
@@ -289,7 +298,8 @@ export async function updateCourse(
   prevState: FormActionState,
   formData: FormData
 ): Promise<FormActionState> {
-  await requireCourseAccess(courseId);
+  const caller = await requireCourseAccess(courseId);
+  const isAdmin = caller.role === 'admin' || caller.role === 'super_admin';
 
   const title = (formData.get('title') as string)?.trim();
   const shortDescription = (formData.get('shortDescription') as string)?.trim();
@@ -317,6 +327,46 @@ export async function updateCourse(
     return { error: 'Invalid course status' };
   }
 
+  const supabase = await createClient();
+
+  if (!isAdmin) {
+    // Instructors may edit their own course content, but pricing,
+    // publication status and talk settings are admin-only. Reject any
+    // attempted change honestly instead of silently ignoring it;
+    // unchanged values submitted by a form are tolerated.
+    const [{ data: current }, { data: currentPrices }] = await Promise.all([
+      supabase
+        .from('courses')
+        .select('status, talk_enabled')
+        .eq('id', courseId)
+        .eq('instructor_id', caller.userId)
+        .maybeSingle(),
+      supabase
+        .from('course_prices')
+        .select('currency, amount')
+        .eq('course_id', courseId),
+    ]);
+    if (!current) {
+      return { error: 'You can only manage your own courses.' };
+    }
+    const currentUSD =
+      currentPrices?.find((p) => p.currency === 'USD')?.amount ?? null;
+    const currentNGN =
+      currentPrices?.find((p) => p.currency === 'NGN')?.amount ?? null;
+    const priceChanged =
+      (formData.has('priceUSD') && parsedUSD.price !== currentUSD) ||
+      (formData.has('priceNGN') && parsedNGN.price !== currentNGN);
+    const statusChanged = !!status && status !== current.status;
+    const talkChanged =
+      formData.has('talkEnabled') && talkEnabled !== !!current.talk_enabled;
+    if (priceChanged || statusChanged || talkChanged) {
+      return {
+        error:
+          'Only an admin can change course pricing, publication status, or discussion settings.',
+      };
+    }
+  }
+
   // Optional replacement image: validate + upload, and set image_url to the
   // new public URL. No new file = keep the existing image_url (it is not
   // included in the update, so the stored value is untouched).
@@ -328,38 +378,46 @@ export async function updateCourse(
     imageUrl = uploaded.url;
   }
 
-  const supabase = await createClient();
-  const { error } = await supabase
+  // Admin-only fields (price/currency/status/talk_enabled) are included
+  // only for admins; a non-admin update is additionally scoped to
+  // courses they own, so a swapped courseId updates zero rows.
+  let updateQuery = supabase
     .from('courses')
     .update({
       title,
       short_description: shortDescription,
       description,
       category_id: categoryId || null,
-      price,
-      currency,
+      ...(isAdmin ? { price, currency, status: status || 'draft', talk_enabled: talkEnabled } : {}),
       duration_text: durationText,
       instructor_name: instructorName,
       mode: mode || 'Online',
       pace: parsedPace.pace,
       difficulty_level: difficultyLevel,
-      status: status || 'draft',
-      talk_enabled: talkEnabled,
       ...(imageUrl !== undefined ? { image_url: imageUrl } : {}),
       updated_at: new Date().toISOString(),
     })
     .eq('id', courseId);
+  if (!isAdmin) {
+    updateQuery = updateQuery.eq('instructor_id', caller.userId);
+  }
+  const { data: updated, error } = await updateQuery.select('id').maybeSingle();
 
   if (error) {
     return { error: error.message || 'Could not update the course' };
   }
+  if (!updated) {
+    return { error: 'You can only manage your own courses.' };
+  }
 
-  // Per-currency prices. If this write fails the course row already has
-  // the new fallback price, so checkout keeps working — but the form
-  // reports the error so the admin retries the save.
-  const priceError = await syncCoursePrices(supabase, courseId, parsedUSD.price, parsedNGN.price);
-  if (priceError) {
-    return { error: priceError };
+  if (isAdmin) {
+    // Per-currency prices. If this write fails the course row already has
+    // the new fallback price, so checkout keeps working — but the form
+    // reports the error so the admin retries the save.
+    const priceError = await syncCoursePrices(supabase, courseId, parsedUSD.price, parsedNGN.price);
+    if (priceError) {
+      return { error: priceError };
+    }
   }
 
   revalidatePath('/admin/courses');
@@ -370,7 +428,8 @@ export async function updateCourse(
 }
 
 export async function publishCourse(courseId: string, publish: boolean) {
-  await requireCourseAccess(courseId);
+  // Publication is an admin decision; instructors cannot self-publish.
+  await requireAdmin();
 
   const supabase = await createClient();
   const { error } = await supabase

@@ -1,6 +1,6 @@
 'use server';
 
-import { createClient } from '@/lib/supabase/server';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
 import { z } from 'zod';
 
@@ -8,6 +8,24 @@ const SignInSchema = z.object({
   email: z.string().email('Please enter a valid email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
 });
+
+/**
+ * Only same-origin absolute paths may be used as a post-login redirect.
+ * Rejects protocol-relative (//evil.com), backslash tricks (/\evil.com),
+ * absolute/cross-origin URLs, encoded leading slashes, whitespace and
+ * control characters. Anything rejected falls back to the dashboard,
+ * where role-based landing still applies.
+ */
+function sanitizeRedirectPath(value: unknown): string {
+  const fallback = '/student/dashboard';
+  if (typeof value !== 'string' || value.length === 0) return fallback;
+  if (value !== value.trim()) return fallback;
+  if (/[\u0000-\u001f\u007f\\\s]/.test(value)) return fallback;
+  if (!value.startsWith('/')) return fallback;
+  if (value.startsWith('//')) return fallback;
+  if (/^\/%(2f|5c)/i.test(value)) return fallback;
+  return value;
+}
 
 const SignUpSchema = z.object({
   fullName: z.string().min(2, 'Full name is required'),
@@ -18,7 +36,7 @@ const SignUpSchema = z.object({
 export async function signIn(prevState: any, formData: FormData) {
   const email = formData.get('email') as string;
   const password = formData.get('password') as string;
-  const redirectUrl = (formData.get('redirect') as string) || '/student/dashboard';
+  const redirectUrl = sanitizeRedirectPath(formData.get('redirect'));
 
   const validated = SignInSchema.safeParse({ email, password });
   if (!validated.success) {
@@ -49,7 +67,7 @@ export async function signIn(prevState: any, formData: FormData) {
   }
 
   let target = redirectUrl;
-  if (!redirectUrl || redirectUrl === '/student/dashboard') {
+  if (redirectUrl === '/student/dashboard') {
     if (profile?.role === 'admin' || profile?.role === 'super_admin') {
       target = '/admin/dashboard';
     } else if (profile?.role === 'instructor') {
@@ -93,26 +111,39 @@ export async function signUp(prevState: any, formData: FormData) {
     return { error: error.message };
   }
 
-  if (data.user) {
-    await supabase.from('profiles').upsert({
-      id: data.user.id,
-      email: data.user.email!,
-      full_name: fullName,
-      role: 'student',
-      is_active: true,
-      email_verified: false,
-    });
+  // No auth.users trigger exists in the migrations (checked: only the
+  // profiles FK references auth.users), and students have no INSERT
+  // policy on profiles, so the old client upsert silently failed.
+  // Create the profile server-side with the admin client instead.
+  // Role is hard-coded 'student' and the id/email come from the auth
+  // response, never from form input, so this cannot escalate privilege.
+  // An obfuscated existing-user response (identities empty) is skipped:
+  // that account already has its profile and must not be touched.
+  if (data.user && data.user.identities?.length !== 0) {
+    try {
+      const admin = await createAdminClient();
+      const { error: profileError } = await admin.from('profiles').insert({
+        id: data.user.id,
+        email: data.user.email ?? email,
+        full_name: fullName,
+        role: 'student',
+        is_active: true,
+        email_verified: false,
+      });
+      // 23505 = profile already exists; anything else is surfaced.
+      if (profileError && profileError.code !== '23505') {
+        return { error: profileError.message || 'Could not create your profile. Please try again.' };
+      }
+    } catch {
+      return { error: 'Could not create your profile. Please try again.' };
+    }
   }
 
   redirect('/verify-email');
 }
 
 export async function signInWithGoogle(prevState: any, formData: FormData) {
-  const redirectUrl = (formData.get('redirect') as string) || '/student/dashboard';
-  const safeRedirect =
-    redirectUrl.startsWith('/') && !redirectUrl.startsWith('//')
-      ? redirectUrl
-      : '/student/dashboard';
+  const safeRedirect = sanitizeRedirectPath(formData.get('redirect'));
 
   const supabase = await createClient();
   const appUrl =

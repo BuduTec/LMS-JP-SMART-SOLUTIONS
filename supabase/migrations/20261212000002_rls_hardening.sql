@@ -37,7 +37,7 @@ RETURNS TABLE (
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
   SELECT
     q.id,
@@ -56,9 +56,10 @@ AS $$
   JOIN public.assessments a ON a.id = q.assessment_id
   LEFT JOIN public.question_options o ON o.question_id = q.id
   WHERE q.assessment_id = p_assessment_id
+    AND auth.uid() IS NOT NULL
     AND (
-      is_admin()
-      OR (a.is_published = true AND is_enrolled(a.course_id))
+      public.is_admin()
+      OR (a.is_published = true AND public.is_enrolled(a.course_id))
       OR EXISTS (
         SELECT 1 FROM public.courses c
         WHERE c.id = a.course_id AND c.instructor_id = auth.uid()
@@ -98,7 +99,7 @@ GRANT SELECT (id, full_name, role, bio, avatar_url) ON public.profiles TO anon;
 -- accepted trade-off so authenticated users can read safe instructor
 -- columns without a profiles row policy exposing email/phone.
 CREATE OR REPLACE VIEW public.public_instructor_profiles
-  WITH (security_invoker = false) AS
+  WITH (security_invoker = false, security_barrier = true) AS
   SELECT id, full_name, role, bio, avatar_url
   FROM public.profiles
   WHERE role = 'instructor' AND is_active = true;
@@ -129,7 +130,7 @@ DROP POLICY IF EXISTS "modules_admin_write" ON public.modules;
 DROP POLICY IF EXISTS "modules_admin_all" ON public.modules;
 DROP POLICY IF EXISTS "modules_instructor_own" ON public.modules;
 CREATE POLICY "modules_admin_all" ON public.modules
-  FOR ALL USING (is_admin()) WITH CHECK (is_admin());
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 CREATE POLICY "modules_instructor_own" ON public.modules
   FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.courses c
@@ -141,7 +142,7 @@ DROP POLICY IF EXISTS "lessons_admin_write" ON public.lessons;
 DROP POLICY IF EXISTS "lessons_admin_all" ON public.lessons;
 DROP POLICY IF EXISTS "lessons_instructor_own" ON public.lessons;
 CREATE POLICY "lessons_admin_all" ON public.lessons
-  FOR ALL USING (is_admin()) WITH CHECK (is_admin());
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 CREATE POLICY "lessons_instructor_own" ON public.lessons
   FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.modules m
@@ -157,7 +158,7 @@ DROP POLICY IF EXISTS "lesson_resources_admin_write" ON public.lesson_resources;
 DROP POLICY IF EXISTS "lesson_resources_admin_all" ON public.lesson_resources;
 DROP POLICY IF EXISTS "lesson_resources_instructor_own" ON public.lesson_resources;
 CREATE POLICY "lesson_resources_admin_all" ON public.lesson_resources
-  FOR ALL USING (is_admin()) WITH CHECK (is_admin());
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 CREATE POLICY "lesson_resources_instructor_own" ON public.lesson_resources
   FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.lessons l
@@ -171,7 +172,7 @@ DROP POLICY IF EXISTS "assessments_admin_write" ON public.assessments;
 DROP POLICY IF EXISTS "assessments_admin_all" ON public.assessments;
 DROP POLICY IF EXISTS "assessments_instructor_own" ON public.assessments;
 CREATE POLICY "assessments_admin_all" ON public.assessments
-  FOR ALL USING (is_admin()) WITH CHECK (is_admin());
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 CREATE POLICY "assessments_instructor_own" ON public.assessments
   FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.courses c
@@ -183,7 +184,7 @@ DROP POLICY IF EXISTS "questions_admin" ON public.questions;
 DROP POLICY IF EXISTS "questions_admin_all" ON public.questions;
 DROP POLICY IF EXISTS "questions_instructor_own" ON public.questions;
 CREATE POLICY "questions_admin_all" ON public.questions
-  FOR ALL USING (is_admin()) WITH CHECK (is_admin());
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 CREATE POLICY "questions_instructor_own" ON public.questions
   FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.assessments a
@@ -197,7 +198,7 @@ DROP POLICY IF EXISTS "options_admin" ON public.question_options;
 DROP POLICY IF EXISTS "options_admin_all" ON public.question_options;
 DROP POLICY IF EXISTS "options_instructor_own" ON public.question_options;
 CREATE POLICY "options_admin_all" ON public.question_options
-  FOR ALL USING (is_admin()) WITH CHECK (is_admin());
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 CREATE POLICY "options_instructor_own" ON public.question_options
   FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.questions q
@@ -222,9 +223,9 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
-  SELECT EXISTS (
+  SELECT auth.uid() IS NOT NULL AND EXISTS (
     SELECT 1
     FROM public.enrolments e
     JOIN public.courses c ON c.id = e.course_id
@@ -274,8 +275,8 @@ CREATE POLICY "progress_own_write" ON public.lesson_progress
     AND EXISTS (SELECT 1 FROM public.lessons l
                 WHERE l.id = lesson_id AND l.course_id = lesson_progress.course_id)
     AND (
-      is_enrolled(course_id)
-      OR is_admin()
+      public.is_enrolled(course_id)
+      OR public.is_admin()
       OR EXISTS (SELECT 1 FROM public.courses c
                  WHERE c.id = course_id AND c.instructor_id = auth.uid())
     )
@@ -284,15 +285,15 @@ CREATE POLICY "progress_own_write" ON public.lesson_progress
 DROP POLICY IF EXISTS "progress_own_update" ON public.lesson_progress;
 CREATE POLICY "progress_own_update" ON public.lesson_progress
   FOR UPDATE TO authenticated
-  USING (student_id = auth.uid() OR is_admin())
+  USING (student_id = auth.uid() OR public.is_admin())
   WITH CHECK (
     student_id = auth.uid()
     AND course_id IS NOT NULL
     AND EXISTS (SELECT 1 FROM public.lessons l
                 WHERE l.id = lesson_id AND l.course_id = lesson_progress.course_id)
     AND (
-      is_enrolled(course_id)
-      OR is_admin()
+      public.is_enrolled(course_id)
+      OR public.is_admin()
       OR EXISTS (SELECT 1 FROM public.courses c
                  WHERE c.id = course_id AND c.instructor_id = auth.uid())
     )
@@ -308,28 +309,30 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
-  SELECT EXISTS (
+  SELECT auth.uid() IS NOT NULL AND EXISTS (
     SELECT 1 FROM public.enrolments
     WHERE student_id = auth.uid()
       AND is_active = true
       AND (expires_at IS NULL OR expires_at > now())
   );
 $$;
+REVOKE EXECUTE ON FUNCTION public.has_active_enrolment() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.has_active_enrolment() TO anon, authenticated, service_role;
 
 -- ============================================================
 -- 7. Assessments: students see published only.
 --    Old: assessments_enrolled (20261102000002) was
---    is_admin() OR is_enrolled(course_id) — draft assessments
+--    public.is_admin() OR public.is_enrolled(course_id) — draft assessments
 --    leaked to enrolled students.
 -- ============================================================
 DROP POLICY IF EXISTS "assessments_enrolled" ON public.assessments;
 CREATE POLICY "assessments_enrolled" ON public.assessments
   FOR SELECT TO authenticated
   USING (
-    is_admin()
-    OR (is_published = true AND is_enrolled(course_id))
+    public.is_admin()
+    OR (is_published = true AND public.is_enrolled(course_id))
     OR EXISTS (SELECT 1 FROM public.courses c
                WHERE c.id = course_id AND c.instructor_id = auth.uid())
   );
