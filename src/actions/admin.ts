@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { generateSlug } from '@/lib/utils';
 import { requireRole, requireCourseAccess } from '@/lib/roles';
-import { writeAuditLog } from '@/lib/audit';
+import { isKnownAuditAction, writeAuditLog } from '@/lib/audit';
 import { sendAdminManualEnrolmentEmail, sendEnrolmentEmail } from '@/lib/email';
 
 /**
@@ -44,9 +44,15 @@ export async function createAuditLog(
   resourceType?: string,
   resourceId?: string,
   details?: Record<string, unknown>
-) {
+): Promise<boolean> {
   const caller = await requireRole(['admin', 'super_admin']);
-  await writeAuditLog(caller.userId, action, resourceType, resourceId, details);
+  if (!isKnownAuditAction(action)) {
+    throw new Error('Invalid audit action.');
+  }
+  return writeAuditLog(caller.userId, action, resourceType, resourceId, details, {
+    actorRole: caller.role,
+    outcome: 'success',
+  });
 }
 
 /**
@@ -263,6 +269,9 @@ export async function createCourse(
     .single();
 
   if (error || !course) {
+    await writeAuditLog(caller.userId, 'create_course', 'course', undefined,
+      { title, slug, reason: error?.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error?.message || 'Could not create the course' };
   }
 
@@ -271,10 +280,15 @@ export async function createCourse(
   const priceError = await syncCoursePrices(supabase, course.id, parsedUSD.price, parsedNGN.price);
   if (priceError) {
     await supabase.from('courses').delete().eq('id', course.id);
+    await writeAuditLog(caller.userId, 'create_course', 'course', course.id,
+      { title, slug, reason: priceError },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: priceError };
   }
 
-  await writeAuditLog(caller.userId, 'create_course', 'course', course.id, { title, slug });
+  await writeAuditLog(caller.userId, 'create_course', 'course', course.id,
+    { title, slug, pace: parsedPace.pace, mode, difficulty_level: difficultyLevel },
+    { outcome: 'success', actorRole: caller.role });
 
   revalidatePath('/admin/courses');
   revalidatePath('/admin/dashboard');
@@ -306,6 +320,9 @@ export async function updateCourse(
   const hasRestrictedTalk = formData.has('talkEnabled');
 
   if (!isAdminCaller && (hasRestrictedPrice || hasRestrictedStatus || hasRestrictedTalk)) {
+    await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
+      { attempted_fields: { price: hasRestrictedPrice, status: hasRestrictedStatus, talk_enabled: hasRestrictedTalk }, reason: 'instructor_restricted_fields' },
+      { outcome: 'denied', actorRole: caller.role });
     return {
       error:
         'Only administrators can change course pricing, publication status, or discussion settings.',
@@ -393,9 +410,15 @@ export async function updateCourse(
   const { data: updatedCourse, error } = await query.select('id').maybeSingle();
 
   if (error) {
+    await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
+      { title, reason: error.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error.message || 'Could not update the course' };
   }
   if (!updatedCourse) {
+    await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
+      { title, reason: isAdminCaller ? 'course_not_found' : 'not_own_course' },
+      { outcome: 'denied', actorRole: caller.role });
     return {
       error: isAdminCaller
         ? 'Course not found'
@@ -409,9 +432,16 @@ export async function updateCourse(
     // reports the error so the admin retries the save.
     const priceError = await syncCoursePrices(supabase, courseId, parsedPriceUSD, parsedPriceNGN);
     if (priceError) {
+      await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
+        { title, reason: priceError, partial_update: true },
+        { outcome: 'failure', actorRole: caller.role });
       return { error: priceError };
     }
   }
+
+  await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
+    { updated_fields: { title, category_id: categoryId || null, duration_text: durationText, instructor_name: instructorName, mode: mode || 'Online', pace: parsedPace.pace, difficulty_level: difficultyLevel, ...(adminFields ? { status: adminFields.status, price: adminFields.price, currency: adminFields.currency, talk_enabled: adminFields.talk_enabled, price_usd: parsedPriceUSD, price_ngn: parsedPriceNGN } : {}), ...(imageUrl !== undefined ? { image_updated: true } : {}) } },
+    { outcome: 'success', actorRole: caller.role });
 
   revalidatePath('/admin/courses');
   revalidatePath(`/admin/courses/${courseId}`);
@@ -423,13 +453,19 @@ export async function updateCourse(
 }
 
 export async function publishCourse(courseId: string, publish: boolean) {
+  const auditAction = publish ? 'course.published' : 'course.unpublished';
+  let caller: Awaited<ReturnType<typeof requireAdmin>>;
   try {
-    await requireAdmin();
+    caller = await requireAdmin();
   } catch (err) {
+    // No denied audit row here: unauthenticated callers could otherwise
+    // flood audit_logs through the service role (log poisoning).
     return { error: err instanceof Error ? err.message : 'Permission denied' };
   }
 
   const supabase = await createClient();
+  const { data: beforeCourse } = await supabase
+    .from('courses').select('status').eq('id', courseId).maybeSingle();
   const { data: updatedCourse, error } = await supabase
     .from('courses')
     .update({
@@ -441,11 +477,20 @@ export async function publishCourse(courseId: string, publish: boolean) {
     .maybeSingle();
 
   if (error) {
+    await writeAuditLog(caller.userId, auditAction, 'course', courseId,
+      { reason: error.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error.message || 'Could not change the course status' };
   }
   if (!updatedCourse) {
+    await writeAuditLog(caller.userId, auditAction, 'course', courseId,
+      { reason: 'course_not_found' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: 'Course not found' };
   }
+  await writeAuditLog(caller.userId, auditAction, 'course', courseId,
+    { changes: { status: { before: beforeCourse?.status ?? null, after: publish ? 'published' : 'draft' } } },
+    { outcome: 'success', actorRole: caller.role });
 
   revalidatePath('/admin/courses');
   revalidatePath(`/admin/courses/${courseId}`);
@@ -455,22 +500,38 @@ export async function publishCourse(courseId: string, publish: boolean) {
 }
 
 export async function deleteCourse(courseId: string) {
-  await requireRole(['admin', 'super_admin']);
+  const caller = await requireRole(['admin', 'super_admin']);
 
   const supabase = await createClient();
-  const { error } = await supabase.from('courses').delete().eq('id', courseId);
+  const { data: beforeCourse } = await supabase
+    .from('courses').select('title, slug').eq('id', courseId).maybeSingle();
+  const { data: deletedCourse, error } = await supabase
+    .from('courses').delete().eq('id', courseId).select('id').maybeSingle();
 
   if (error) {
+    await writeAuditLog(caller.userId, 'course.deleted', 'course', courseId,
+      { reason: error.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error.message || 'Could not delete the course' };
   }
+  if (!deletedCourse) {
+    await writeAuditLog(caller.userId, 'course.deleted', 'course', courseId,
+      { reason: 'course_not_found' },
+      { outcome: 'failure', actorRole: caller.role });
+    return { error: 'Course not found' };
+  }
+  await writeAuditLog(caller.userId, 'course.deleted', 'course', courseId,
+    { title: beforeCourse?.title ?? null, slug: beforeCourse?.slug ?? null },
+    { outcome: 'success', actorRole: caller.role });
 
   revalidatePath('/admin/courses');
   revalidatePath('/admin/dashboard');
 }
 
 export async function createCategory(formData: FormData): Promise<FormActionState> {
+  let caller: Awaited<ReturnType<typeof requireRole>>;
   try {
-    await requireRole(['admin', 'super_admin']);
+    caller = await requireRole(['admin', 'super_admin']);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Permission denied' };
   }
@@ -480,18 +541,23 @@ export async function createCategory(formData: FormData): Promise<FormActionStat
   if (!name) return { error: 'Category name is required' };
 
   const supabase = await createClient();
-  const { error } = await supabase.from('categories').insert({
+  const { data: createdCategory, error } = await supabase.from('categories').insert({
     name,
     slug: generateSlug(name),
     description: description || null,
-  });
+  }).select('id').single();
 
-  if (error) {
+  if (error || !createdCategory) {
+    await writeAuditLog(caller.userId, 'category.created', 'category', undefined,
+      { name, reason: error?.code === '23505' ? 'duplicate_name' : error?.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     if (error.code === '23505') {
       return { error: `A category named "${name}" already exists` };
     }
     return { error: error.message || 'Could not create the category' };
   }
+  await writeAuditLog(caller.userId, 'category.created', 'category', createdCategory.id,
+    { name }, { outcome: 'success', actorRole: caller.role });
 
   revalidatePath('/admin/categories');
   revalidatePath('/admin/courses');
@@ -520,7 +586,7 @@ export async function createManualEnrolment(
   courseId: string,
   notes?: string
 ): Promise<FormActionState> {
-  await requireRole(['admin', 'super_admin']);
+  const caller = await requireRole(['admin', 'super_admin']);
 
   const supabase = await createClient();
   const {
@@ -565,11 +631,20 @@ export async function createManualEnrolment(
       .select('id')
       .maybeSingle();
     if (reactivateError) {
+      await writeAuditLog(caller.userId, 'enrolment.reactivated', 'enrolment', existing.id,
+        { student_id: studentId, course_id: courseId, course_title: course.title, reason: reactivateError.message || 'db_error' },
+        { outcome: 'failure', actorRole: caller.role });
       return { error: reactivateError.message || 'Could not reactivate the enrolment' };
     }
     if (!reactivatedRow) {
+      await writeAuditLog(caller.userId, 'enrolment.reactivated', 'enrolment', existing.id,
+        { student_id: studentId, course_id: courseId, course_title: course.title, reason: 'already_active_race' },
+        { outcome: 'failure', actorRole: caller.role });
       return { error: `${studentName} is already enrolled in "${course.title}".` };
     }
+    await writeAuditLog(caller.userId, 'enrolment.reactivated', 'enrolment', existing.id,
+      { student_id: studentId, course_id: courseId, course_title: course.title, notes: notes || 'Manual administrative enrolment (reactivated)', changes: { is_active: { before: existing.is_active, after: true } } },
+      { outcome: 'success', actorRole: caller.role });
     const reactivatedAtIso = new Date().toISOString();
     const emailTasks: Promise<unknown>[] = [
       sendAdminManualEnrolmentEmail(
@@ -625,6 +700,9 @@ export async function createManualEnrolment(
     .single();
 
   if (error || !insertedEnrolment) {
+    await writeAuditLog(caller.userId, 'enrolment.granted', 'enrolment', undefined,
+      { student_id: studentId, course_id: courseId, course_title: course.title, reason: error?.code === '23505' ? 'already_enrolled' : error?.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     // Race with a simultaneous grant of the same seat: the unique
     // (student_id, course_id) constraint rejects the second insert.
     if (error?.code === '23505') {
@@ -632,6 +710,10 @@ export async function createManualEnrolment(
     }
     return { error: error?.message || 'Could not create the enrolment' };
   }
+
+  await writeAuditLog(caller.userId, 'enrolment.granted', 'enrolment', insertedEnrolment.id,
+    { student_id: studentId, course_id: courseId, course_title: course.title, notes: notes || 'Manual administrative enrolment', changes: { is_active: { before: null, after: true } } },
+    { outcome: 'success', actorRole: caller.role });
 
   const emailTasks: Promise<unknown>[] = [
     sendAdminManualEnrolmentEmail(
@@ -699,13 +781,17 @@ export async function grantManualEnrolment(
 }
 
 export async function deactivateStudent(studentId: string, isActive: boolean) {
+  const auditAction = isActive ? 'user.reactivated' : 'user.deactivated';
+  let caller: Awaited<ReturnType<typeof requireRole>>;
   try {
-    await requireRole(['admin', 'super_admin']);
+    caller = await requireRole(['admin', 'super_admin']);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Permission denied' };
   }
 
   const supabase = await createClient();
+  const { data: beforeProfile } = await supabase
+    .from('profiles').select('is_active').eq('id', studentId).maybeSingle();
   const { data: updatedProfile, error } = await supabase
     .from('profiles')
     .update({ is_active: isActive, updated_at: new Date().toISOString() })
@@ -714,11 +800,20 @@ export async function deactivateStudent(studentId: string, isActive: boolean) {
     .maybeSingle();
 
   if (error) {
+    await writeAuditLog(caller.userId, auditAction, 'profile', studentId,
+      { reason: error.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error.message || 'Could not update the student' };
   }
   if (!updatedProfile) {
+    await writeAuditLog(caller.userId, auditAction, 'profile', studentId,
+      { reason: 'student_not_found' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: 'Student not found' };
   }
+  await writeAuditLog(caller.userId, auditAction, 'profile', studentId,
+    { changes: { is_active: { before: beforeProfile?.is_active ?? null, after: isActive } } },
+    { outcome: 'success', actorRole: caller.role });
 
   revalidatePath('/admin/students');
   revalidatePath('/admin/dashboard');
@@ -764,12 +859,15 @@ export async function revokeEnrolment(
     .update({ is_active: false })
     .eq('id', enrolmentId);
   if (error) {
+    await writeAuditLog(caller.userId, 'enrolment.revoked', 'enrolment', enrolmentId,
+      { student_id: enrolment.student_id, course_id: enrolment.course_id, reason: error.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error.message || 'Could not revoke the enrolment' };
   }
 
   // Revoke the student's certificates for this course, if any.
   const adminSupabase = await createAdminClient();
-  await adminSupabase
+  const { error: certError } = await adminSupabase
     .from('certificates')
     .update({
       is_valid: false,
@@ -788,11 +886,9 @@ export async function revokeEnrolment(
   const courseTitle =
     (enrolment.course as unknown as { title?: string } | null)?.title || 'the course';
 
-  await writeAuditLog(caller.userId, 'revoke_enrolment', 'enrolment', enrolmentId, {
-    student_id: enrolment.student_id,
-    course_id: enrolment.course_id,
-    reason,
-  });
+  await writeAuditLog(caller.userId, 'enrolment.revoked', 'enrolment', enrolmentId,
+    { student_id: enrolment.student_id, course_id: enrolment.course_id, course_title: courseTitle, reason, certificate_revocation_error: certError?.message ?? null, changes: { is_active: { before: enrolment.is_active, after: false } } },
+    { outcome: 'success', actorRole: caller.role });
 
   revalidatePath('/admin/enrolments');
   revalidatePath('/admin/students');
@@ -882,9 +978,15 @@ export async function updatePlatformSettings(
     .maybeSingle();
 
   if (error) {
+    await writeAuditLog(caller.userId, 'update_platform_settings', 'platform_settings', '1',
+      { attempted_keys: Object.keys(sanitized), reason: error.message || 'db_error' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: error.message || 'Could not update platform settings' };
   }
   if (!updatedSettings) {
+    await writeAuditLog(caller.userId, 'update_platform_settings', 'platform_settings', '1',
+      { attempted_keys: Object.keys(sanitized), reason: 'settings_row_not_found' },
+      { outcome: 'failure', actorRole: caller.role });
     return { error: 'Platform settings row not found; nothing was saved.' };
   }
 
@@ -893,7 +995,8 @@ export async function updatePlatformSettings(
     'update_platform_settings',
     'platform_settings',
     '1',
-    sanitized
+    sanitized,
+    { outcome: 'success', actorRole: caller.role }
   );
 
   revalidatePath('/');
