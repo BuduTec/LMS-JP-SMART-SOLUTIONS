@@ -6,23 +6,75 @@ import { validateDiscountCode, incrementDiscountCodeUse, type DiscountValidation
 import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { logPaymentEvent } from '@/lib/payment-audit';
+import { notifyUsers } from '@/lib/notifications';
 import {
   resolveCoursePrice,
   isCourseCurrency,
   type CourseCurrency,
 } from '@/lib/course-prices';
 
-// Paystack keys required for checkout. There is NO simulated payment path
-// in this file (audit C1, fixed 4 Dec 2026): without the keys the actions
-// refuse with a clear error and create nothing. Do NOT re-add a
-// simulation branch — enrolment must only follow a real Paystack
-// verification. The webhook handler is the other verification path and
-// is already correct; it is untouched by this change.
+// Paystack keys required for paid checkout. There is NO simulated
+// payment path in this file (audit C1, fixed 4 Dec 2026): without the
+// keys paid checkout refuses with a clear error and creates nothing.
+// Do NOT re-add a simulation branch — enrolment must only follow a
+// real Paystack verification, or a server-validated 100% discount
+// (Batch 2 free-enrolment path below, which never touches Paystack).
+// The webhook handler is the other verification path.
 function paystackConfigured(): boolean {
   return Boolean(
     process.env.PAYSTACK_SECRET_KEY &&
       process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY
   );
+}
+
+type AdminClient = Awaited<ReturnType<typeof createAdminClient>>;
+
+/**
+ * Consume the discount use recorded on a payment, after fulfilment.
+ *
+ * Batch 2: a discount use is burned only once payment is verified (or
+ * a free enrolment granted) — never at checkout initiation, so an
+ * abandoned Paystack window cannot exhaust a code. Only the caller
+ * that wins the atomic pending/failed -> successful claim calls this,
+ * so verifyPayment and the webhook racing cannot double-count.
+ * Best-effort: the student has paid and is enrolled; a failed
+ * increment is logged, never used to revoke a verified enrolment.
+ */
+async function consumeDiscountForPayment(
+  adminSupabase: AdminClient,
+  payment: {
+    id: string;
+    discount_code?: string | null;
+    metadata?: unknown;
+  }
+): Promise<void> {
+  try {
+    let discountCodeId: string | null = null;
+    const metadata = payment.metadata as
+      | { discount_code_id?: unknown }
+      | null
+      | undefined;
+    if (metadata && typeof metadata.discount_code_id === 'string') {
+      discountCodeId = metadata.discount_code_id;
+    } else if (payment.discount_code) {
+      const { data } = await adminSupabase
+        .from('discount_codes')
+        .select('id')
+        .eq('code', payment.discount_code)
+        .maybeSingle();
+      discountCodeId = (data?.id as string | undefined) ?? null;
+    }
+    if (!discountCodeId) return;
+    const consumed = await incrementDiscountCodeUse(discountCodeId);
+    if (!consumed) {
+      console.error(
+        'Discount use could not be consumed after verified payment:',
+        payment.id
+      );
+    }
+  } catch (err) {
+    console.error('Discount consumption after payment failed:', err);
+  }
 }
 
 export async function initiatePayment(
@@ -48,15 +100,6 @@ export async function initiatePayment(
     return { error: limit.message };
   }
 
-  // Fail closed: without Paystack keys there is no checkout at all — no
-  // checkout payload, no payment row, no discount code consumed.
-  if (!paystackConfigured()) {
-    return {
-      error:
-        'Online payment is not available right now. Please contact support to enrol.',
-    };
-  }
-
   // The student chooses a currency at checkout when the course is priced
   // in both (migration 20261210000001). The price is resolved server-side
   // for that currency and refused when the course has no price in it —
@@ -68,26 +111,6 @@ export async function initiatePayment(
       return { error: 'Choose USD or NGN' };
     }
     requestedCurrency = currency;
-  }
-
-  // A discount code is always re-validated server-side here; the amount the
-  // client shows is never trusted. On failure no payment is created.
-  // validateDiscountCode returns a flat discriminated union: { valid: true,
-  // code, discountType, value, originalAmount, discountAmount, amount,
-  // currency, courseId, discountCodeId } | { valid: false, error }.
-  // There is no `discountCode` property on the result — the old code read
-  // one, so every valid code was rejected as "Invalid discount code".
-  let discount: DiscountValidation | null = null;
-  if (discountCode) {
-    const validation = await validateDiscountCode(
-      discountCode,
-      courseId,
-      requestedCurrency ?? undefined
-    );
-    if (!validation.valid) {
-      return { error: validation.error };
-    }
-    discount = validation;
   }
 
   // Fetch course details from Supabase
@@ -108,26 +131,184 @@ export async function initiatePayment(
     return { error: 'This course is not available for enrolment yet.' };
   }
 
+  // Resolve the price FIRST, fail closed (Batch 2): no 50000 fallback,
+  // no invented NGN default. An unpriced course cannot be checked out.
+  let baseAmount: number;
+  let chargeCurrency: CourseCurrency;
+  if (requestedCurrency) {
+    const resolved = await resolveCoursePrice(supabase, courseId, requestedCurrency);
+    if (!resolved || !Number.isFinite(resolved.amount) || resolved.amount <= 0) {
+      return { error: `This course is not priced in ${requestedCurrency}` };
+    }
+    baseAmount = resolved.amount;
+    chargeCurrency = resolved.currency;
+  } else {
+    if (
+      typeof course.price !== 'number' ||
+      !Number.isFinite(course.price) ||
+      course.price <= 0 ||
+      !isCourseCurrency(course.currency)
+    ) {
+      return { error: 'This course is not available for enrolment yet.' };
+    }
+    baseAmount = course.price;
+    chargeCurrency = course.currency;
+  }
+
+  // A discount code is always re-validated server-side here, in the
+  // exact charge currency; the amount the client shows is never
+  // trusted. On failure no payment is created.
+  let discount: DiscountValidation | null = null;
+  if (discountCode) {
+    const validation = await validateDiscountCode(
+      discountCode,
+      courseId,
+      chargeCurrency
+    );
+    if (!validation.valid) {
+      return { error: validation.error };
+    }
+    if (validation.currency !== chargeCurrency) {
+      return {
+        error: 'This discount code does not apply to this checkout currency.',
+      };
+    }
+    discount = validation;
+  }
+
+  const amount = discount ? discount.amount : baseAmount;
+
   // Generate a unique payment reference
   const reference = `JP_${Date.now()}_${Math.random()
     .toString(36)
     .substring(2, 8)
     .toUpperCase()}`;
-  let amount: number;
-  let chargeCurrency: string;
-  if (requestedCurrency) {
-    const resolved = await resolveCoursePrice(supabase, courseId, requestedCurrency);
-    if (!resolved) {
-      return { error: `This course is not priced in ${requestedCurrency}` };
+
+  // Zero total: only reachable through a server-validated discount that
+  // covers the full price. Never send amount 0 to Paystack. Grant the
+  // enrolment server-side instead (admin client; students have no RLS
+  // path to a successful payment or an enrolment).
+  if (amount === 0) {
+    if (!discount) {
+      return { error: 'This course is not available for enrolment yet.' };
     }
-    amount = discount ? discount.amount : resolved.amount;
-    chargeCurrency = resolved.currency;
-  } else {
-    amount = discount ? discount.amount : course.price ?? 50000;
-    chargeCurrency = course.currency ?? 'NGN';
+    const adminSupabase = await createAdminClient();
+    const { data: payment, error: paymentError } = await adminSupabase
+      .from('payments')
+      .insert({
+        student_id: user.id,
+        course_id: courseId,
+        amount: 0,
+        currency: chargeCurrency,
+        payment_reference: reference,
+        status: 'pending',
+        discount_code: discount.code,
+        discount_amount: discount.discountAmount,
+        metadata: {
+          discount_code_id: discount.discountCodeId,
+          settlement: 'free_discount',
+        },
+      })
+      .select('id')
+      .single();
+    if (paymentError || !payment) {
+      console.error('Failed to create free payment record:', paymentError);
+      return { error: 'Failed to initialize payment transaction' };
+    }
+
+    const markFailed = async () => {
+      await adminSupabase
+        .from('payments')
+        .update({ status: 'failed' })
+        .eq('id', payment.id);
+    };
+
+    // Consume the discount atomically BEFORE granting access, so two
+    // simultaneous free checkouts cannot both take a single-use code.
+    let consumed = false;
+    try {
+      consumed = await incrementDiscountCodeUse(discount.discountCodeId);
+    } catch (err) {
+      console.error('Discount increment failed:', err);
+    }
+    if (!consumed) {
+      await markFailed();
+      return {
+        error: 'This discount code has reached its usage limit.',
+      };
+    }
+
+    const { error: updateError } = await adminSupabase
+      .from('payments')
+      .update({
+        status: 'successful',
+        verified_at: new Date().toISOString(),
+      })
+      .eq('id', payment.id)
+      .eq('status', 'pending');
+    if (updateError) {
+      console.error('Failed to finalise free payment:', updateError);
+      await markFailed();
+      return { error: 'Failed to initialize payment transaction' };
+    }
+
+    const { error: enrolError } = await adminSupabase
+      .from('enrolments')
+      .upsert(
+        {
+          student_id: user.id,
+          course_id: courseId,
+          payment_id: payment.id,
+          is_active: true,
+          enrolled_at: new Date().toISOString(),
+          expires_at: null,
+        },
+        { onConflict: 'student_id,course_id' }
+      );
+    if (enrolError) {
+      console.error('Failed to create free enrolment:', enrolError);
+      await markFailed();
+      return { error: 'Failed to initialize payment transaction' };
+    }
+
+    await notifyUsers(
+      [user.id],
+      {
+        title: 'Enrolment confirmed',
+        body: `Your discount was applied and your enrolment in ${course.title} is active.`,
+        link: `/student/courses/${courseId}`,
+      },
+      { eventKey: `payment:${payment.id}:confirmed` }
+    );
+
+    revalidatePath('/student/courses');
+    revalidatePath(`/courses/${courseId}`);
+
+    await logPaymentEvent({
+      event: 'verified',
+      provider: 'discount',
+      reference,
+      paymentId: payment.id,
+      amountMinor: 0,
+      currency: chargeCurrency,
+      actorId: user.id,
+    });
+
+    return { freeEnrolment: true, reference, courseId };
   }
 
-  // Create pending payment record
+  // Paid path: fail closed without Paystack keys — no checkout payload,
+  // no payment row. (Checked after the free path, which needs no keys.)
+  if (!paystackConfigured()) {
+    return {
+      error:
+        'Online payment is not available right now. Please contact support to enrol.',
+    };
+  }
+
+  // Create pending payment record. The discount use is NOT consumed
+  // here (Batch 2); its id is recorded in metadata and consumed only
+  // by whichever verification path wins the claim after real payment.
   const { data: payment, error: paymentError } = await supabase
     .from('payments')
     .insert({
@@ -139,6 +320,9 @@ export async function initiatePayment(
       status: 'pending',
       discount_code: discount?.code ?? null,
       discount_amount: discount?.discountAmount ?? null,
+      metadata: discount
+        ? { discount_code_id: discount.discountCodeId }
+        : null,
     })
     .select('id')
     .single();
@@ -146,33 +330,6 @@ export async function initiatePayment(
   if (paymentError || !payment) {
     console.error('Failed to create payment record:', paymentError);
     return { error: 'Failed to initialize payment transaction' };
-  }
-
-  // Consume one use of the discount code atomically (security fix,
-  // 11 Dec 2026). If the code is exhausted, or the increment fails, the
-  // pending payment is marked failed and the checkout is refused — a
-  // live payment must never carry a discount that was not recorded.
-  if (discount) {
-    let consumed = false;
-    let incrementError = false;
-    try {
-      consumed = await incrementDiscountCodeUse(discount.discountCodeId);
-    } catch (err) {
-      console.error('Discount increment failed:', err);
-      incrementError = true;
-    }
-    if (!consumed) {
-      const adminSupabase = await createAdminClient();
-      await adminSupabase
-        .from('payments')
-        .update({ status: 'failed' })
-        .eq('id', payment.id);
-      return {
-        error: incrementError
-          ? 'Could not apply the discount code. Please try again.'
-          : 'This discount code has reached its usage limit.',
-      };
-    }
   }
 
   // Audit trail (security fix, 11 Dec 2026).
@@ -227,7 +384,7 @@ export async function verifyPayment(reference: string) {
   const { data: payment, error: paymentError } = await supabase
     .from('payments')
     .select(
-      'id, student_id, course_id, amount, currency, discount_amount, status, course:courses(title, price, currency)'
+      'id, student_id, course_id, amount, currency, discount_code, discount_amount, metadata, status, course:courses(title, price, currency)'
     )
     .eq('payment_reference', reference)
     .single();
@@ -260,6 +417,9 @@ export async function verifyPayment(reference: string) {
   if (payment.status === 'successful') {
     return { success: true, courseId: payment.course_id };
   }
+  if (payment.status === 'refunded') {
+    return { error: 'This payment was refunded. Please contact support.' };
+  }
 
   // 2. Query Paystack API — the ONLY way a payment becomes verified.
   // On any failure (network, non-200, non-success status) the payment is
@@ -267,6 +427,7 @@ export async function verifyPayment(reference: string) {
   let isVerified = false;
   let verifiedAmountMinor: number | null = null;
   let verifiedCurrency: string | null = null;
+  let paystackTransactionId: string | null = null;
   try {
     const response = await fetch(
       `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
@@ -283,6 +444,10 @@ export async function verifyPayment(reference: string) {
       isVerified = true;
       verifiedAmountMinor = data.data.amount;
       verifiedCurrency = data.data.currency;
+      paystackTransactionId =
+        data.data.id !== undefined && data.data.id !== null
+          ? String(data.data.id)
+          : null;
     }
   } catch (err) {
     console.error('Paystack verification error:', err);
@@ -292,7 +457,8 @@ export async function verifyPayment(reference: string) {
     await adminSupabase
       .from('payments')
       .update({ status: 'failed' })
-      .eq('id', payment.id);
+      .eq('id', payment.id)
+      .eq('status', 'pending');
 
     await logPaymentEvent({
       event: 'verification_failed',
@@ -310,14 +476,12 @@ export async function verifyPayment(reference: string) {
   // charged and the amount on the payment row must both equal the course
   // price (less any discount on the row), in the course's currency. A
   // forged pending payment (wrong amount, wrong course) can never enrol.
+  // Batch 2: an undeterminable expected amount (null) fails closed.
   const courseRow = payment.course as unknown as {
     title?: string;
     price?: number | null;
     currency?: string | null;
   } | null;
-  // The expected amount is the course price in the currency the student
-  // actually paid (course_prices row when set, migration 20261210000001),
-  // less any discount — never the other currency's price.
   let expectedCourse: { price: number | null; currency: string | null } = {
     price: courseRow?.price ?? null,
     currency: courseRow?.currency ?? null,
@@ -337,10 +501,13 @@ export async function verifyPayment(reference: string) {
     payment.discount_amount
   );
   const amountMatches =
+    expected !== null &&
+    expected.amount > 0 &&
     verifiedAmountMinor !== null &&
     minorUnitsEqual(verifiedAmountMinor, payment.amount) &&
     minorUnitsEqual(verifiedAmountMinor, expected.amount);
   const currencyMatches =
+    expected !== null &&
     verifiedCurrency !== null &&
     verifiedCurrency === payment.currency &&
     payment.currency === expected.currency;
@@ -355,7 +522,8 @@ export async function verifyPayment(reference: string) {
     await adminSupabase
       .from('payments')
       .update({ status: 'failed' })
-      .eq('id', payment.id);
+      .eq('id', payment.id)
+      .eq('status', 'pending');
     await logPaymentEvent({
       event: 'verification_mismatch',
       provider: 'paystack',
@@ -367,8 +535,8 @@ export async function verifyPayment(reference: string) {
       details: {
         rowAmount: payment.amount,
         rowCurrency: payment.currency,
-        expectedAmount: expected.amount,
-        expectedCurrency: expected.currency,
+        expectedAmount: expected?.amount ?? null,
+        expectedCurrency: expected?.currency ?? null,
       },
     });
     return {
@@ -377,38 +545,92 @@ export async function verifyPayment(reference: string) {
     };
   }
 
-  // 3. Update payment status
-  await adminSupabase
+  // 3. Claim the payment atomically (Batch 2): only the path that moves
+  // pending/failed -> successful fulfils, consumes the discount, and
+  // notifies. The loser of a verify/webhook race sees no claimed row.
+  // Real columns only: paystack_transaction_id + verified_at (the old
+  // payment_method/paid_at writes failed silently and left the payment
+  // pending while reporting success).
+  const { data: claimed, error: claimError } = await adminSupabase
     .from('payments')
     .update({
       status: 'successful',
-      payment_method: 'paystack',
-      paid_at: new Date().toISOString(),
+      paystack_transaction_id: paystackTransactionId,
+      verified_at: new Date().toISOString(),
     })
-    .eq('id', payment.id);
+    .eq('id', payment.id)
+    .in('status', ['pending', 'failed'])
+    .select('id')
+    .maybeSingle();
+
+  if (claimError) {
+    console.error('Failed to finalise payment:', claimError);
+    return {
+      error:
+        'Your payment was verified but could not be recorded. Please contact support.',
+    };
+  }
+  if (!claimed) {
+    // Another path already fulfilled (or refunded) this payment.
+    const { data: latest } = await adminSupabase
+      .from('payments')
+      .select('status')
+      .eq('id', payment.id)
+      .maybeSingle();
+    if (latest?.status === 'successful') {
+      return { success: true, courseId: payment.course_id };
+    }
+    return {
+      error:
+        'Your payment could not be finalised. Please contact support.',
+    };
+  }
 
   // 4. Create enrolment (idempotent upsert — safe if the webhook already
-  // created it)
-  await adminSupabase.from('enrolments').upsert(
-    {
-      student_id: payment.student_id,
-      course_id: payment.course_id,
-      is_active: true,
-      enrolled_at: new Date().toISOString(),
-    },
-    { onConflict: 'student_id,course_id' }
-  );
+  // created it). expires_at cleared so a re-enrolment after expiry is
+  // not born expired.
+  const { error: enrolError } = await adminSupabase
+    .from('enrolments')
+    .upsert(
+      {
+        student_id: payment.student_id,
+        course_id: payment.course_id,
+        payment_id: payment.id,
+        is_active: true,
+        enrolled_at: new Date().toISOString(),
+        expires_at: null,
+      },
+      { onConflict: 'student_id,course_id' }
+    );
+  if (enrolError) {
+    console.error('Failed to create enrolment after payment:', enrolError);
+    // Honest failure: put the payment back to pending so verification
+    // can be retried; never report success without enrolment.
+    await adminSupabase
+      .from('payments')
+      .update({ status: 'pending' })
+      .eq('id', payment.id);
+    return {
+      error:
+        'Your payment was verified but enrolment failed. Please contact support.',
+    };
+  }
 
-  // 5. Create notification for student
+  // 5. Consume the discount use now that payment is verified, then
+  // notify through the dedup helper (body + event_key; the old direct
+  // insert wrote nonexistent message/type columns and always failed).
+  await consumeDiscountForPayment(adminSupabase, payment);
+
   const courseTitle = courseRow?.title ?? 'Your course';
-  await adminSupabase.from('notifications').insert({
-    user_id: payment.student_id,
-    title: 'Enrolment confirmed',
-    message: `Your payment for ${courseTitle} was verified and your enrolment is active.`,
-    type: 'enrolment',
-    is_read: false,
-    link: `/student/courses/${payment.course_id}`,
-  });
+  await notifyUsers(
+    [payment.student_id],
+    {
+      title: 'Enrolment confirmed',
+      body: `Your payment for ${courseTitle} was verified and your enrolment is active.`,
+      link: `/student/courses/${payment.course_id}`,
+    },
+    { eventKey: `payment:${payment.id}:confirmed` }
+  );
 
   revalidatePath('/student/courses');
   revalidatePath(`/courses/${payment.course_id}`);

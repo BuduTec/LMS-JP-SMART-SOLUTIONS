@@ -63,8 +63,9 @@ function normaliseCode(raw: string | null | undefined): string {
  * Validate a discount code for a course, server-side only.
  * Never trusts a price or discount from the client: the price is resolved
  * here and the discounted amount is computed here.
- * Does NOT consume a use — the caller increments used_count only once a
- * payment is actually created (see initiatePayment).
+ * Does NOT consume a use — the caller increments used_count only after
+ * a payment is verified (or a free enrolment is granted), never at
+ * checkout initiation, so an abandoned checkout cannot burn a use.
  *
  * The discount is computed against the price the student will actually
  * pay: in the requested currency when one is given (refused when the
@@ -138,25 +139,53 @@ export async function validateDiscountCode(
       .select('id, price, currency')
       .eq('id', courseId)
       .single();
-    if (course && typeof course.price === 'number') {
+    if (
+      course &&
+      typeof course.price === 'number' &&
+      Number.isFinite(course.price) &&
+      course.price > 0 &&
+      isCourseCurrency(course.currency)
+    ) {
       resolved = {
         amount: course.price,
-        currency: course.currency === 'NGN' ? 'NGN' : 'USD',
+        currency: course.currency,
       };
     }
   }
-  if (!resolved) {
+  if (
+    !resolved ||
+    !Number.isFinite(resolved.amount) ||
+    resolved.amount <= 0
+  ) {
     return { valid: false, error: 'Course price could not be determined' };
   }
 
-  const originalAmount = Math.round(resolved.amount);
-  let discountAmount: number;
-  if (row.discount_type === 'percentage') {
-    discountAmount = Math.round((originalAmount * Number(row.value)) / 100);
-  } else {
-    discountAmount = Math.min(Math.round(Number(row.value)), originalAmount);
+  // Fixed-amount codes are denominated in NGN (the admin UI labels them
+  // in naira). Subtracting a fixed naira amount raw from a USD price
+  // would wipe out a dollar checkout, so fixed codes only apply to NGN
+  // checkouts. Percentage codes apply in either currency.
+  if (row.discount_type === 'fixed' && resolved.currency !== 'NGN') {
+    return {
+      valid: false,
+      error:
+        'Fixed-amount discount codes are denominated in NGN and only apply to NGN checkouts.',
+    };
   }
-  const amount = Math.max(originalAmount - discountAmount, 0);
+
+  // Minor-unit math, clamped to [0, price]: no rounding drift against
+  // resolveCoursePrice, never negative, never above the price.
+  const originalMinor = Math.round(resolved.amount * 100);
+  const value = Number(row.value);
+  if (!Number.isFinite(value) || value <= 0) {
+    return { valid: false, error: 'This discount code is not valid' };
+  }
+  const discountMinor =
+    row.discount_type === 'percentage'
+      ? Math.min(Math.round((originalMinor * value) / 100), originalMinor)
+      : Math.min(Math.round(value * 100), originalMinor);
+  const originalAmount = originalMinor / 100;
+  const discountAmount = discountMinor / 100;
+  const amount = (originalMinor - discountMinor) / 100;
 
   return {
     valid: true,
