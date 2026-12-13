@@ -32,12 +32,16 @@ export function EditCourseForm({
   // Per-currency prices (migration 20261210000001): prefer the
   // course_prices rows; fall back to the legacy single price when it is
   // in that currency (courses created before per-currency pricing).
+  const usdRow = course.course_prices?.find((p) => p.currency === 'USD');
+  const ngnRow = course.course_prices?.find((p) => p.currency === 'NGN');
   const priceUSD =
-    course.course_prices?.find((p) => p.currency === 'USD')?.amount ??
+    usdRow?.amount ??
     (course.currency === 'USD' ? course.price : null);
   const priceNGN =
-    course.course_prices?.find((p) => p.currency === 'NGN')?.amount ??
+    ngnRow?.amount ??
     (course.currency === 'NGN' ? course.price : null);
+  const compareAtUSD = usdRow?.compare_at_amount ?? null;
+  const compareAtNGN = ngnRow?.compare_at_amount ?? null;
 
   return (
     <Card className="border border-slate-200 bg-white">
@@ -106,51 +110,84 @@ export function EditCourseForm({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="categoryId">Category</Label>
-              <select
-                id="categoryId"
-                name="categoryId"
-                defaultValue={course.category_id || ''}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
-              >
-                <option value="">Select Category</option>
-                {(categories || []).map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="categoryId">Category</Label>
+            <select
+              id="categoryId"
+              name="categoryId"
+              defaultValue={course.category_id || ''}
+              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
+            >
+              <option value="">Select Category</option>
+              {(categories || []).map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.name}
+                </option>
+              ))}
+            </select>
+          </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="priceUSD">Price (USD)</Label>
-              <Input
-                id="priceUSD"
-                name="priceUSD"
-                type="number"
-                min="0"
-                step="any"
-                defaultValue={priceUSD ?? ''}
-                placeholder="e.g. 150"
-              />
-              <p className="text-xs text-jpmuted">
-                Optional. Set one or both — students choose their currency at checkout.
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-jpdark">Per-Currency Pricing</h3>
+              <p className="text-xs text-jpmuted mt-0.5">
+                Optional. Set one or both currencies — students choose their currency at checkout.
+                When an original (compare-at) price is higher than the sale price, students see the
+                strikethrough savings while being charged (and applying coupons to) the sale price.
               </p>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="priceUSD">Sale Price (USD)</Label>
+                <Input
+                  id="priceUSD"
+                  name="priceUSD"
+                  type="number"
+                  min="0"
+                  step="any"
+                  defaultValue={priceUSD ?? ''}
+                  placeholder="e.g. 150"
+                />
+              </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="priceNGN">Price (NGN)</Label>
-              <Input
-                id="priceNGN"
-                name="priceNGN"
-                type="number"
-                min="0"
-                step="any"
-                defaultValue={priceNGN ?? ''}
-                placeholder="e.g. 250000"
-              />
+              <div className="space-y-1.5">
+                <Label htmlFor="compareAtUSD">Original / Compare-at (USD)</Label>
+                <Input
+                  id="compareAtUSD"
+                  name="compareAtUSD"
+                  type="number"
+                  min="0"
+                  step="any"
+                  defaultValue={compareAtUSD ?? ''}
+                  placeholder="e.g. 220"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="priceNGN">Sale Price (NGN)</Label>
+                <Input
+                  id="priceNGN"
+                  name="priceNGN"
+                  type="number"
+                  min="0"
+                  step="any"
+                  defaultValue={priceNGN ?? ''}
+                  placeholder="e.g. 250000"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="compareAtNGN">Original / Compare-at (NGN)</Label>
+                <Input
+                  id="compareAtNGN"
+                  name="compareAtNGN"
+                  type="number"
+                  min="0"
+                  step="any"
+                  defaultValue={compareAtNGN ?? ''}
+                  placeholder="e.g. 350000"
+                />
+              </div>
             </div>
           </div>
 

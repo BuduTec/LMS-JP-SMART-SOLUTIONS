@@ -72,12 +72,22 @@ function normaliseCode(raw: string | null | undefined): string {
  * The discount is computed against the price the student will actually
  * pay: in the requested currency when one is given (refused when the
  * course has no price in it), otherwise the course's default price.
+ *
+ * Coupon stacking rules (explicit): a single discount code applies on
+ * top of the server-resolved active sale price (course_prices.amount,
+ * never compare_at_amount). Only one coupon code per checkout.
  */
 export async function validateDiscountCode(
   code: string,
   courseId: string,
   currency?: string
 ): Promise<DiscountValidation | { valid: false; error: string }> {
+  if (typeof code === 'string' && /[,;+]/.test(code)) {
+    return {
+      valid: false,
+      error: 'Only one discount code can be applied per checkout.',
+    };
+  }
   const normalised = normaliseCode(code);
   if (!normalised) {
     return { valid: false, error: 'Enter a discount code' };

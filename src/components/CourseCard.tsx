@@ -4,7 +4,7 @@ import Image from 'next/image';
 import { Clock, BookOpen, ArrowRight } from 'lucide-react';
 import { Course } from '@/types';
 import { formatCurrency, formatDuration } from '@/lib/utils';
-import { getCoursePrices } from '@/lib/course-prices';
+import { getCoursePriceDetails, type CoursePriceDetail } from '@/lib/course-prices';
 import { Badge } from '@/components/ui/badge';
 
 interface CourseCardProps {
@@ -23,13 +23,12 @@ export function CourseCard({ course }: CourseCardProps) {
         ? formatDuration(course.total_duration_minutes)
         : course.duration_text || 'Self-paced';
 
-  // Per-currency prices (migration 20261210000001): show both when the
-  // admin set both, otherwise the single price as before.
-  const prices = getCoursePrices(course);
-  const priceLabel =
-    prices.USD !== undefined && prices.NGN !== undefined
-      ? `${formatCurrency(prices.USD, 'USD')} · ${formatCurrency(prices.NGN, 'NGN')}`
-      : formatCurrency(course.price, course.currency);
+  // Per-currency prices (migrations 20261210000001 + 20261213000001): show each
+  // configured currency with optional strikethrough original price and % off.
+  const priceDetails = getCoursePriceDetails(course);
+  const priceEntries = (['USD', 'NGN'] as const)
+    .map((currency) => priceDetails[currency])
+    .filter((detail): detail is CoursePriceDetail => Boolean(detail));
 
   const defaultPlaceholder = 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=800&q=80';
 
@@ -90,16 +89,40 @@ export function CourseCard({ course }: CourseCardProps) {
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-2">
-            <div>
+          <div className="flex items-end justify-between gap-3 pt-2">
+            <div className="min-w-0">
               <span className="text-xs text-jpmuted block">Tuition Fee</span>
-              <span className="text-lg font-extrabold text-jpdark">
-                {priceLabel}
-              </span>
+              {priceEntries.length === 0 ? (
+                <span className="text-lg font-extrabold text-jpdark">Price TBC</span>
+              ) : (
+                <div className="mt-0.5 space-y-1">
+                  {priceEntries.map((entry) => (
+                    <div key={entry.currency} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span
+                        className={`${
+                          priceEntries.length > 1 ? 'text-base' : 'text-lg'
+                        } font-extrabold text-jpdark`}
+                      >
+                        {formatCurrency(entry.amount, entry.currency)}
+                      </span>
+                      {entry.compareAtAmount !== null && entry.discountPercent !== null && (
+                        <>
+                          <span className="text-xs text-jpmuted line-through">
+                            {formatCurrency(entry.compareAtAmount, entry.currency)}
+                          </span>
+                          <span className="rounded-full bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 leading-none">
+                            {entry.discountPercent}% off
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <Link
               href={`/courses/${course.slug}`}
-              className="btn-pill bg-jplight text-jpblue hover:bg-jpblue hover:text-white text-xs font-bold px-4 py-2 flex items-center gap-1.5 transition-colors"
+              className="btn-pill shrink-0 bg-jplight text-jpblue hover:bg-jpblue hover:text-white text-xs font-bold px-4 py-2 flex items-center gap-1.5 transition-colors"
             >
               <span>View Course</span>
               <ArrowRight className="h-3.5 w-3.5" />

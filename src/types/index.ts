@@ -49,11 +49,16 @@ export interface Course {
   price: number | null;
   currency: string;
   /**
-   * Per-currency prices (migration 20261210000001). Present when the query
-   * embeds course_prices(currency, amount); absent on older selects, in
-   * which case the single price/currency above is the only price.
+   * Per-currency prices (migration 20261210000001, extended with
+   * compare_at_amount in 20261213000001). Present when the query embeds
+   * course_prices(currency, amount, compare_at_amount); absent on older
+   * selects, in which case the single price/currency above is the only price.
    */
-  course_prices?: { currency: string; amount: number }[] | null;
+  course_prices?: {
+    currency: string;
+    amount: number;
+    compare_at_amount?: number | null;
+  }[] | null;
   duration_text: string | null;
   difficulty_level: DifficultyLevel | null;
   mode: string;

@@ -15,10 +15,90 @@ export type CourseCurrency = 'USD' | 'NGN';
 export interface CoursePriceRow {
   currency: string;
   amount: number;
+  compare_at_amount?: number | null;
+}
+
+export interface CoursePriceDetail {
+  currency: CourseCurrency;
+  /** Active sale / charged price. */
+  amount: number;
+  /** Optional higher original price; null unless strictly > amount. */
+  compareAtAmount: number | null;
+  /** Whole-percentage savings (1..99) when compareAtAmount > amount; otherwise null. */
+  discountPercent: number | null;
 }
 
 export function isCourseCurrency(value: unknown): value is CourseCurrency {
   return value === 'USD' || value === 'NGN';
+}
+
+export function calculateCompareAtDiscountPercent(
+  saleAmount: number,
+  compareAtAmount: number | null | undefined
+): number | null {
+  if (compareAtAmount === null || compareAtAmount === undefined) return null;
+  if (
+    !Number.isFinite(saleAmount) ||
+    !Number.isFinite(compareAtAmount) ||
+    saleAmount <= 0 ||
+    compareAtAmount <= saleAmount
+  ) {
+    return null;
+  }
+  const pct = Math.round(((compareAtAmount - saleAmount) / compareAtAmount) * 100);
+  return Math.min(99, Math.max(1, pct));
+}
+
+/**
+ * Per-currency pricing details (sale price, valid compare-at price, and
+ * percentage off) from course_prices rows, falling back to the legacy
+ * single course.price when no course_prices row exists. Used for UI display
+ * only — server charging and coupons always resolve through resolveCoursePrice.
+ */
+export function getCoursePriceDetails(course: {
+  price: number | null;
+  currency: string;
+  course_prices?: CoursePriceRow[] | null;
+}): { USD?: CoursePriceDetail; NGN?: CoursePriceDetail } {
+  const out: { USD?: CoursePriceDetail; NGN?: CoursePriceDetail } = {};
+  for (const row of course.course_prices ?? []) {
+    if (row.currency === 'USD' || row.currency === 'NGN') {
+      const amount = Number(row.amount);
+      if (!Number.isFinite(amount) || amount <= 0) continue;
+      const rawCompareAt =
+        row.compare_at_amount !== null && row.compare_at_amount !== undefined
+          ? Number(row.compare_at_amount)
+          : null;
+      const compareAtAmount =
+        rawCompareAt !== null && Number.isFinite(rawCompareAt) && rawCompareAt > amount
+          ? rawCompareAt
+          : null;
+      out[row.currency] = {
+        currency: row.currency,
+        amount,
+        compareAtAmount,
+        discountPercent: calculateCompareAtDiscountPercent(amount, compareAtAmount),
+      };
+    }
+  }
+  if (
+    out.USD === undefined &&
+    out.NGN === undefined &&
+    course.price !== null &&
+    course.price !== undefined
+  ) {
+    const amount = Number(course.price);
+    if (Number.isFinite(amount) && amount > 0) {
+      const currency: CourseCurrency = course.currency === 'NGN' ? 'NGN' : 'USD';
+      out[currency] = {
+        currency,
+        amount,
+        compareAtAmount: null,
+        discountPercent: null,
+      };
+    }
+  }
+  return out;
 }
 
 /**
