@@ -3,7 +3,12 @@
 import { createClient, createAdminClient, getSupabaseConfig } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { validateDiscountCode, incrementDiscountCodeUse, type DiscountValidation } from './discount';
-import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
+import {
+  buildVerifiedPaymentMetadata,
+  expectedPaymentAmount,
+  parsePaystackFeeMinor,
+  validateVerifiedPaymentAmount,
+} from '@/lib/payments';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { logPaymentEvent } from '@/lib/payment-audit';
 import { notifyUsers } from '@/lib/notifications';
@@ -455,6 +460,7 @@ export async function verifyPayment(reference: string) {
   let isVerified = false;
   let verifiedAmountMinor: number | null = null;
   let verifiedCurrency: string | null = null;
+  let paystackFeeMinor: number | null = null;
   let paystackTransactionId: string | null = null;
   try {
     const response = await fetch(
@@ -472,6 +478,7 @@ export async function verifyPayment(reference: string) {
       isVerified = true;
       verifiedAmountMinor = data.data.amount;
       verifiedCurrency = data.data.currency;
+      paystackFeeMinor = parsePaystackFeeMinor(data.data.fees);
       paystackTransactionId =
         data.data.id !== undefined && data.data.id !== null
           ? String(data.data.id)
@@ -528,18 +535,16 @@ export async function verifyPayment(reference: string) {
     expectedCourse,
     payment.discount_amount
   );
-  const amountMatches =
-    expected !== null &&
-    expected.amount > 0 &&
-    verifiedAmountMinor !== null &&
-    minorUnitsEqual(verifiedAmountMinor, payment.amount) &&
-    minorUnitsEqual(verifiedAmountMinor, expected.amount);
-  const currencyMatches =
-    expected !== null &&
-    verifiedCurrency !== null &&
-    verifiedCurrency === payment.currency &&
-    payment.currency === expected.currency;
-  if (!amountMatches || !currencyMatches) {
+  // Customer-borne Paystack fee: charged amount may exceed expected by the
+  // fee; underpayment, currency mismatch, or a tampered row amount fails.
+  const amountValidation = validateVerifiedPaymentAmount({
+    expected,
+    paymentRowAmount: payment.amount,
+    paymentRowCurrency: payment.currency,
+    verifiedAmountMinor,
+    verifiedCurrency,
+  });
+  if (!amountValidation.valid) {
     console.error('Payment amount/currency mismatch for reference:', reference, {
       verifiedAmountMinor,
       verifiedCurrency,
@@ -561,10 +566,13 @@ export async function verifyPayment(reference: string) {
       currency: verifiedCurrency,
       actorId: user.id,
       details: {
+        reason: amountValidation.reason,
         rowAmount: payment.amount,
         rowCurrency: payment.currency,
         expectedAmount: expected?.amount ?? null,
         expectedCurrency: expected?.currency ?? null,
+        expectedMinor: amountValidation.expectedMinor,
+        chargedAmountMinor: amountValidation.verifiedAmountMinor,
       },
     });
     return {
@@ -579,11 +587,21 @@ export async function verifyPayment(reference: string) {
   // Real columns only: paystack_transaction_id + verified_at (the old
   // payment_method/paid_at writes failed silently and left the payment
   // pending while reporting success).
+  const { metadata: verifiedMetadata, netAmountMinor } =
+    buildVerifiedPaymentMetadata({
+      existingMetadata: payment.metadata,
+      expectedMinor: amountValidation.expectedMinor,
+      chargedAmountMinor: amountValidation.verifiedAmountMinor,
+      customerFeeMinor: amountValidation.feeSurchargeMinor,
+      paystackFeeMinor,
+      currency: payment.currency,
+    });
   const { data: claimed, error: claimError } = await adminSupabase
     .from('payments')
     .update({
       status: 'successful',
       paystack_transaction_id: paystackTransactionId,
+      metadata: verifiedMetadata,
       verified_at: new Date().toISOString(),
     })
     .eq('id', payment.id)
@@ -726,9 +744,16 @@ export async function verifyPayment(reference: string) {
     provider: 'paystack',
     reference,
     paymentId: payment.id,
-    amountMinor: verifiedAmountMinor,
+    amountMinor: amountValidation.verifiedAmountMinor,
     currency: verifiedCurrency,
     actorId: payment.student_id,
+    details: {
+      expectedAmountMinor: amountValidation.expectedMinor,
+      chargedAmountMinor: amountValidation.verifiedAmountMinor,
+      customerFeeMinor: amountValidation.feeSurchargeMinor,
+      paystackFeeMinor,
+      netAmountMinor,
+    },
   });
 
   return {
