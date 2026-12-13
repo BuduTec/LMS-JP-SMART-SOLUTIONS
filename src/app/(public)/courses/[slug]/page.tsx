@@ -10,6 +10,10 @@ import {
   CheckCircle,
   Lock,
   ArrowRight,
+  Users,
+  Compass,
+  ListChecks,
+  FileText,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/server';
 import { formatCurrency, formatDuration } from '@/lib/utils';
@@ -17,9 +21,255 @@ import { getCoursePrices } from '@/lib/course-prices';
 import { headers } from 'next/headers';
 import { Badge } from '@/components/ui/badge';
 import { SITE_CONFIG } from '@/lib/constants';
-import { Course, Module, Lesson } from '@/types';
+import { Course, Module, Lesson, LessonType } from '@/types';
 
 export const dynamic = 'force-dynamic';
+
+type StructuredBlock =
+  | { type: 'heading'; text: string }
+  | { type: 'paragraph'; text: string }
+  | { type: 'unordered_list'; items: string[] }
+  | { type: 'ordered_list'; items: string[] };
+
+const BULLET_LINE_RE = /^(?:[-*+•‣◦▪–—])\s+(.+)$/;
+const ORDERED_LINE_RE = /^\d+[.)]\s+(.+)$/;
+
+function splitInlineBullets(line: string): { prefix?: string; bullets: string[] } | null {
+  const trimmed = line.trim();
+  if (trimmed.startsWith('•')) {
+    const parts = trimmed
+      .split(/\s*•\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length >= 1) {
+      return { bullets: parts };
+    }
+  }
+  const midMatches = trimmed.match(/\s+•\s+/g);
+  if (midMatches && midMatches.length >= 2) {
+    const firstBulletIdx = trimmed.indexOf('•');
+    const prefix = trimmed.slice(0, firstBulletIdx).trim();
+    const rest = trimmed.slice(firstBulletIdx);
+    const parts = rest
+      .split(/\s*•\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      return { prefix: prefix || undefined, bullets: parts };
+    }
+  }
+  return null;
+}
+
+function isSubheadingLine(line: string, nextLine: string | undefined): boolean {
+  if (!nextLine || !nextLine.trim()) return false;
+  if (line.length > 72 || /^https?:\/\//i.test(line)) return false;
+  if (!line.endsWith(':')) return false;
+  return true;
+}
+
+const INLINE_HEADINGS = [
+  'Course Aim',
+  'Who Should Attend',
+  'Training Methodology',
+  'Course Overview',
+  'Learning Objectives',
+  'Prerequisites',
+  'Pre-Requisite',
+  'Requirements',
+];
+
+// Stored descriptions may be one paragraph: "Course Aim — ... Who Should
+// Attend — A; B; C. Training Methodology — X; Y." Split those inline
+// headings (and their semicolon/hyphen lists) into lines the parser
+// below already understands.
+function expandInlineHeadings(text: string): string {
+  let out = text;
+  for (const heading of INLINE_HEADINGS) {
+    const re = new RegExp(
+      `(^|\\s)(${heading.replace(/[-]/g, '\\-')})\\s*(?:—|–|-|:)\\s*`,
+      'g'
+    );
+    out = out.replace(re, `\n$2:\n`);
+  }
+  const lines = out.split('\n');
+  const expanded: string[] = [];
+  let inListSection = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(Who Should Attend|Training Methodology|Prerequisites|Pre-Requisite|Requirements):$/.test(trimmed)) {
+      inListSection = true;
+      expanded.push(line);
+      continue;
+    }
+    if (/^[A-Z][A-Za-z ]{2,40}:$/.test(trimmed)) inListSection = false;
+    if (inListSection && trimmed) {
+      const parts = trimmed
+        .split(/\s*;\s*|\s+-\s+/)
+        .map((part) => part.trim().replace(/\.$/, ''))
+        .filter(Boolean);
+      if (parts.length >= 2) {
+        expanded.push(...parts.map((part) => `- ${part}`));
+        continue;
+      }
+    }
+    expanded.push(line);
+  }
+  return expanded.join('\n');
+}
+
+function parseStructuredBlocks(raw: string | null | undefined): StructuredBlock[] {
+  if (!raw || typeof raw !== 'string') return [];
+  const normalized = expandInlineHeadings(raw.replace(/\r\n/g, '\n').trim());
+  if (!normalized.trim()) return [];
+
+  const lines = normalized.split('\n');
+  const blocks: StructuredBlock[] = [];
+  let paragraphLines: string[] = [];
+  let unorderedItems: string[] = [];
+  let orderedItems: string[] = [];
+
+  const flushParagraph = () => {
+    if (paragraphLines.length === 0) return;
+    blocks.push({ type: 'paragraph', text: paragraphLines.join(' ') });
+    paragraphLines = [];
+  };
+
+  const flushUnordered = () => {
+    if (unorderedItems.length === 0) return;
+    blocks.push({ type: 'unordered_list', items: unorderedItems });
+    unorderedItems = [];
+  };
+
+  const flushOrdered = () => {
+    if (orderedItems.length === 0) return;
+    blocks.push({ type: 'ordered_list', items: orderedItems });
+    orderedItems = [];
+  };
+
+  const flushAll = () => {
+    flushParagraph();
+    flushUnordered();
+    flushOrdered();
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      flushAll();
+      continue;
+    }
+
+    const inlineBullets = splitInlineBullets(trimmed);
+    if (inlineBullets) {
+      flushParagraph();
+      flushOrdered();
+      if (inlineBullets.prefix) {
+        flushUnordered();
+        if (inlineBullets.prefix.endsWith(':') && inlineBullets.prefix.length <= 72) {
+          blocks.push({
+            type: 'heading',
+            text: inlineBullets.prefix.slice(0, -1).trim(),
+          });
+        } else {
+          blocks.push({ type: 'paragraph', text: inlineBullets.prefix });
+        }
+      }
+      unorderedItems.push(...inlineBullets.bullets);
+      continue;
+    }
+
+    const bulletMatch = trimmed.match(BULLET_LINE_RE);
+    if (bulletMatch) {
+      flushParagraph();
+      flushOrdered();
+      unorderedItems.push(bulletMatch[1].trim());
+      continue;
+    }
+
+    const orderedMatch = trimmed.match(ORDERED_LINE_RE);
+    if (orderedMatch) {
+      flushParagraph();
+      flushUnordered();
+      orderedItems.push(orderedMatch[1].trim());
+      continue;
+    }
+
+    flushUnordered();
+    flushOrdered();
+
+    if (isSubheadingLine(trimmed, lines[i + 1])) {
+      flushParagraph();
+      blocks.push({ type: 'heading', text: trimmed.slice(0, -1).trim() });
+      continue;
+    }
+
+    const prevLine =
+      paragraphLines.length > 0 ? paragraphLines[paragraphLines.length - 1] : '';
+    if (prevLine && /[.!?]$/.test(prevLine)) {
+      flushParagraph();
+    }
+    paragraphLines.push(trimmed);
+  }
+
+  flushAll();
+  return blocks;
+}
+
+function StructuredContent({ blocks }: { blocks: StructuredBlock[] }) {
+  return (
+    <div className="space-y-3.5 text-sm sm:text-[15px] text-jpdark/85 leading-relaxed">
+      {blocks.map((block, idx) => {
+        if (block.type === 'heading') {
+          return (
+            <h3
+              key={idx}
+              className="text-sm sm:text-base font-bold text-jpdark pt-2 first:pt-0"
+            >
+              {block.text}
+            </h3>
+          );
+        }
+        if (block.type === 'unordered_list') {
+          return (
+            <ul key={idx} className="space-y-2 pl-1">
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx} className="flex items-start gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-jpblue shrink-0 mt-2"
+                  />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        if (block.type === 'ordered_list') {
+          return (
+            <ol key={idx} className="list-decimal pl-5 space-y-2 marker:font-semibold marker:text-jpblue">
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx} className="pl-1">
+                  {item}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        return <p key={idx}>{block.text}</p>;
+      })}
+    </div>
+  );
+}
+
+const LESSON_TYPE_LABELS: Record<LessonType, string> = {
+  video: 'Recorded technical video lessons',
+  live_class: 'Live instructor-led training sessions',
+  pdf: 'Technical PDF guides & manuals',
+  resource: 'Downloadable project & resource files',
+  text: 'Structured reading & engineering notes',
+  quiz: 'Knowledge checks & practical quizzes',
+};
 
 interface CourseDetailPageProps {
   params: Promise<{
@@ -119,16 +369,73 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
   // Per-currency prices (migration 20261210000001): show both when the
   // admin set both, otherwise the single price as before.
   const prices = getCoursePrices(course);
-  // Enrolment is only offered for a published, priced course. A
-  // coming_soon (or otherwise unpublished) course, or one with no price
-  // set yet, shows an honest disabled label instead of a checkout link
-  // (Hydrogen audit, 12 Dec 2026).
   const hasPrice = prices.USD !== undefined || prices.NGN !== undefined;
+  // Enrolment is only offered for a published, priced course (kept from
+  // main; the Studio copy regressed this to coming_soon-only).
   const canEnrol = course.status === 'published' && hasPrice;
   const priceLabel =
     prices.USD !== undefined && prices.NGN !== undefined
       ? `${formatCurrency(prices.USD, 'USD')} · ${formatCurrency(prices.NGN, 'NGN')}`
       : formatCurrency(course.price, course.currency);
+
+  const descriptionBlocks = parseStructuredBlocks(course.description);
+  const targetAudienceBlocks = parseStructuredBlocks(course.target_audience);
+  const learningObjectives = (course.learning_objectives || [])
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const requirementsList = (course.requirements || [])
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  const lessonTypesPresent = Array.from(
+    new Set(
+      sortedModules.flatMap((mod) =>
+        ((mod.lessons || []) as Lesson[])
+          .map((lesson) => lesson.type)
+          .filter((type): type is LessonType => type in LESSON_TYPE_LABELS)
+      )
+    )
+  );
+  const instructorDisplayName =
+    course.instructor?.full_name?.trim() || course.instructor_name?.trim() || null;
+
+  const methodologyFacts: Array<{ label: string; value: string }> = [
+    {
+      label: 'Learning Pace',
+      value:
+        course.pace === 'self_paced'
+          ? 'Self-paced (learn on your own schedule)'
+          : 'Live cohort-based training',
+    },
+    {
+      label: 'Delivery Mode',
+      value: course.mode || 'Online',
+    },
+    ...(course.difficulty_level
+      ? [
+          {
+            label: 'Skill Level',
+            value:
+              course.difficulty_level.charAt(0).toUpperCase() +
+              course.difficulty_level.slice(1),
+          },
+        ]
+      : []),
+    ...(course.duration_text?.trim() || course.total_duration_minutes > 0
+      ? [
+          {
+            label: 'Duration',
+            value:
+              course.total_duration_minutes > 0
+                ? formatDuration(course.total_duration_minutes)
+                : course.duration_text!.trim(),
+          },
+        ]
+      : []),
+    ...(instructorDisplayName
+      ? [{ label: 'Lead Instructor', value: instructorDisplayName }]
+      : []),
+  ];
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -192,9 +499,11 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
               {course.title}
             </h1>
 
-            <p className="text-base sm:text-lg text-jpmuted leading-relaxed">
-              {course.short_description || course.description}
-            </p>
+            {course.short_description?.trim() && (
+              <p className="text-base sm:text-lg text-jpmuted leading-relaxed">
+                {course.short_description}
+              </p>
+            )}
 
             <div className="flex flex-wrap items-center gap-6 text-sm text-jpdark/80 pt-2 border-y border-[#E1EBF5] py-4">
               <div className="flex items-center gap-2">
@@ -226,17 +535,92 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
               />
             </div>
 
-            {course.learning_objectives && course.learning_objectives.length > 0 && (
-              <div className="card-jp p-8 space-y-4">
+            {descriptionBlocks.length > 0 && (
+              <div className="card-jp p-6 sm:p-8 space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <FileText className="h-5 w-5 text-jpblue shrink-0" />
+                  <h2 className="text-xl font-bold text-jpdark">Course Overview</h2>
+                </div>
+                <StructuredContent blocks={descriptionBlocks} />
+              </div>
+            )}
+
+            {learningObjectives.length > 0 && (
+              <div className="card-jp p-6 sm:p-8 space-y-4">
                 <h2 className="text-xl font-bold text-jpdark">What You&apos;ll Learn</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  {course.learning_objectives.map((obj, i) => (
+                  {learningObjectives.map((obj, i) => (
                     <div key={i} className="flex items-start gap-2.5 text-sm text-jpdark/90">
                       <CheckCircle className="h-4 w-4 text-jpblue shrink-0 mt-0.5" />
                       <span>{obj}</span>
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {targetAudienceBlocks.length > 0 && (
+              <div className="card-jp p-6 sm:p-8 space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <Users className="h-5 w-5 text-jpblue shrink-0" />
+                  <h2 className="text-xl font-bold text-jpdark">Who Should Attend</h2>
+                </div>
+                <StructuredContent blocks={targetAudienceBlocks} />
+              </div>
+            )}
+
+            <div className="card-jp p-6 sm:p-8 space-y-5">
+              <div className="flex items-center gap-2.5">
+                <Compass className="h-5 w-5 text-jpblue shrink-0" />
+                <h2 className="text-xl font-bold text-jpdark">Training Methodology</h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {methodologyFacts.map((fact) => (
+                  <div
+                    key={fact.label}
+                    className="rounded-xl border border-[#E1EBF5] bg-jplight/40 p-3.5 space-y-1"
+                  >
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-jpmuted">
+                      {fact.label}
+                    </div>
+                    <div className="text-sm font-semibold text-jpdark">{fact.value}</div>
+                  </div>
+                ))}
+              </div>
+              {lessonTypesPresent.length > 0 && (
+                <div className="pt-2 border-t border-[#EAF0F6] space-y-2.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-jpmuted">
+                    Included Learning Formats
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {lessonTypesPresent.map((lessonType) => (
+                      <div
+                        key={lessonType}
+                        className="flex items-start gap-2 text-sm text-jpdark/90"
+                      >
+                        <CheckCircle className="h-4 w-4 text-jpblue shrink-0 mt-0.5" />
+                        <span>{LESSON_TYPE_LABELS[lessonType]}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {requirementsList.length > 0 && (
+              <div className="card-jp p-6 sm:p-8 space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <ListChecks className="h-5 w-5 text-jpblue shrink-0" />
+                  <h2 className="text-xl font-bold text-jpdark">Requirements</h2>
+                </div>
+                <ul className="space-y-2.5 text-sm text-jpdark/90">
+                  {requirementsList.map((req, i) => (
+                    <li key={i} className="flex items-start gap-2.5">
+                      <CheckCircle className="h-4 w-4 text-jpblue shrink-0 mt-0.5" />
+                      <span>{req}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 
@@ -329,19 +713,11 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
                 </p>
               </div>
 
-              {canEnrol ? (
-                <Link
-                  href={`/checkout/${course.id}`}
-                  className="btn-primary w-full text-center flex items-center justify-center gap-2 py-3.5 font-bold shadow-lg"
-                >
-                  <span>Enrol Now</span>
-                  <ArrowRight className="h-4 w-4" />
-                </Link>
-              ) : (
+              {!canEnrol ? (
                 <button
                   type="button"
                   disabled
-                  className="btn-primary w-full text-center flex items-center justify-center gap-2 py-3.5 font-bold shadow-lg opacity-60 cursor-not-allowed"
+                  className="w-full text-center flex items-center justify-center gap-2 py-3.5 rounded-full bg-slate-100 text-slate-500 border border-[#D5E1ED] font-bold cursor-not-allowed"
                 >
                   <span>
                     {course.status === 'coming_soon'
@@ -349,6 +725,14 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
                       : 'Enrolment unavailable'}
                   </span>
                 </button>
+              ) : (
+                <Link
+                  href={`/checkout/${course.id}`}
+                  className="btn-primary w-full text-center flex items-center justify-center gap-2 py-3.5 font-bold shadow-lg"
+                >
+                  <span>Enrol Now</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
               )}
 
               <div className="space-y-3 pt-4 border-t border-[#E1EBF5] text-xs text-jpdark/80">
