@@ -281,6 +281,13 @@ export function VideoPlayer({
     srcUrl.searchParams.set('start', String(start));
   }
 
+  const blockYouTubeNavigation = (
+    e: React.MouseEvent<HTMLDivElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
   return (
     <div className="relative aspect-video w-full bg-black group overflow-hidden select-none">
       {/* YouTube IFrame Player (privacy-enhanced mode) */}
@@ -292,6 +299,29 @@ export function VideoPlayer({
         className="w-full h-full border-0 absolute inset-0"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
         allowFullScreen
+      />
+
+      {/* Transparent click-guards (keep YouTube branding 100% visible per ToS,
+          block outbound links on title/channel bar and bottom-right YouTube logo,
+          while keeping center play/pause, bottom-left controls, seek bar, and
+          bottom-right fullscreen usable). */}
+      <div
+        aria-hidden="true"
+        data-testid="yt-title-channel-guard"
+        onClick={blockYouTubeNavigation}
+        onMouseDown={blockYouTubeNavigation}
+        onAuxClick={blockYouTubeNavigation}
+        onContextMenu={blockYouTubeNavigation}
+        className="absolute inset-x-0 top-0 z-20 h-14 sm:h-16 bg-transparent pointer-events-auto"
+      />
+      <div
+        aria-hidden="true"
+        data-testid="yt-logo-guard"
+        onClick={blockYouTubeNavigation}
+        onMouseDown={blockYouTubeNavigation}
+        onAuxClick={blockYouTubeNavigation}
+        onContextMenu={blockYouTubeNavigation}
+        className="absolute bottom-0 right-[44px] sm:right-[52px] z-20 h-8 sm:h-9 w-[60px] sm:w-[68px] bg-transparent pointer-events-auto"
       />
 
       {/* Dynamic Security Watermark Overlay */}
