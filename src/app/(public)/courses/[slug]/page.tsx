@@ -62,8 +62,11 @@ function splitInlineBullets(line: string): { prefix?: string; bullets: string[] 
 }
 
 function isSubheadingLine(line: string, nextLine: string | undefined): boolean {
-  if (!nextLine || !nextLine.trim()) return false;
   if (line.length > 72 || /^https?:\/\//i.test(line)) return false;
+  // Stored descriptions use known headings on their own line, often
+  // followed by a blank line (e.g. "Course Aim\n\nThis course...").
+  if (INLINE_HEADINGS.includes(line.replace(/:$/, ''))) return true;
+  if (!nextLine || !nextLine.trim()) return false;
   if (!line.endsWith(':')) return false;
   return true;
 }
@@ -200,7 +203,7 @@ function parseStructuredBlocks(raw: string | null | undefined): StructuredBlock[
 
     if (isSubheadingLine(trimmed, lines[i + 1])) {
       flushParagraph();
-      blocks.push({ type: 'heading', text: trimmed.slice(0, -1).trim() });
+      blocks.push({ type: 'heading', text: trimmed.replace(/:$/, '').trim() });
       continue;
     }
 
