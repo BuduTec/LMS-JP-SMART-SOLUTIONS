@@ -35,43 +35,40 @@ export function CourseCard({ course }: CourseCardProps) {
 
   return (
     <div className="card-jp card-jp-hover flex flex-col h-full overflow-hidden group border border-[#E1EBF5]">
-      {/* Course Image */}
-      <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-900">
+      {/* Course Image / Flyer */}
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F4F8FC] border-b border-[#E1EBF5]">
         <Image
           src={course.image_url || defaultPlaceholder}
           alt={course.title}
           fill
           referrerPolicy="no-referrer"
           sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
-          className="object-cover transition-transform duration-500 group-hover:scale-105"
+          className="object-contain p-2 sm:p-3"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
-        
-        {/* Badges on image */}
-        <div className="absolute top-3 left-3 flex flex-wrap gap-1.5 z-10">
-          <Badge className="bg-jpblue/90 backdrop-blur-sm text-white font-medium border-none shadow-sm text-[11px] px-2.5 py-0.5">
-            {categoryName}
-          </Badge>
-          {course.difficulty_level && (
-            <Badge variant="secondary" className="capitalize text-[11px] bg-white/90 backdrop-blur-sm text-jpdark border-none shadow-sm">
-              {course.difficulty_level}
-            </Badge>
-          )}
-        </div>
-
-        {course.mode && (
-          <div className="absolute bottom-3 left-3 z-10">
-            <span className="text-white text-xs font-semibold px-2 py-0.5 rounded-full bg-black/40 backdrop-blur-md flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              {course.mode}
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Content */}
-      <div className="p-6 flex-1 flex flex-col justify-between">
+      <div className="p-5 sm:p-6 flex-1 flex flex-col justify-between">
         <div>
+          <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
+            <Badge className="bg-jpblue text-white font-medium border-none text-[11px] px-2.5 py-0.5">
+              {categoryName}
+            </Badge>
+            {course.difficulty_level && (
+              <Badge
+                variant="secondary"
+                className="capitalize text-[11px] bg-jplight text-jpdark border border-[#E1EBF5]"
+              >
+                {course.difficulty_level}
+              </Badge>
+            )}
+            {course.mode && (
+              <span className="text-jpmuted text-[11px] font-semibold px-2 py-0.5 rounded-full bg-jplight border border-[#E1EBF5] flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                {course.mode}
+              </span>
+            )}
+          </div>
           <h3 className="text-lg font-bold text-jpdark group-hover:text-jpblue transition-colors line-clamp-2 leading-snug">
             <Link href={`/courses/${course.slug}`}>{course.title}</Link>
           </h3>

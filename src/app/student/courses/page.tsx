@@ -61,22 +61,23 @@ export default async function StudentCoursesPage() {
                 className="card-jp card-jp-hover overflow-hidden border border-[#D5E1ED] flex flex-col justify-between"
               >
                 <div>
-                  <div className="relative aspect-[16/9] w-full bg-slate-900">
+                  <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F4F8FC] border-b border-[#E1EBF5]">
                     <Image
                       src={course.image_url || defaultImage}
                       alt={course.title}
                       fill
+                      sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
                       referrerPolicy="no-referrer"
-                      className="object-cover"
+                      className="object-contain p-2 sm:p-3"
                     />
-                    <div className="absolute top-2.5 left-2.5">
-                      <Badge className="bg-jpblue/90 text-white text-[10px]">
-                        {course.category?.name || 'Engineering'}
-                      </Badge>
-                    </div>
                   </div>
 
                   <div className="p-5">
+                    <div className="mb-2">
+                      <Badge className="bg-jpblue text-white text-[10px]">
+                        {course.category?.name || 'Engineering'}
+                      </Badge>
+                    </div>
                     <h3 className="font-bold text-base text-jpdark line-clamp-2">
                       {course.title}
                     </h3>
