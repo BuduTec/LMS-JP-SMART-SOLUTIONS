@@ -527,14 +527,15 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
               </div>
             </div>
 
-            <div className="relative aspect-[16/9] w-full rounded-[22px] overflow-hidden shadow-jpcard border border-[#E1EBF5]">
+            <div className="relative aspect-[4/3] sm:aspect-[16/10] w-full max-h-[540px] rounded-[22px] overflow-hidden shadow-jpcard border border-[#E1EBF5] bg-[#F4F8FC]">
               <Image
                 src={course.image_url || defaultImage}
                 alt={course.title}
                 fill
                 priority
+                sizes="(max-width: 1024px) 100vw, 66vw"
                 referrerPolicy="no-referrer"
-                className="object-cover"
+                className="object-contain p-2 sm:p-4"
               />
             </div>
 
