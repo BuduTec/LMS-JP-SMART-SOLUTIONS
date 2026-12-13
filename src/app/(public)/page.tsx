@@ -16,6 +16,7 @@ export default async function HomePage() {
       .from('courses')
       .select(`
         *,
+        course_prices(currency, amount, compare_at_amount),
         category:categories(id, name, slug)
       `)
       .order('sort_order', { ascending: true })

@@ -8,6 +8,7 @@ import { requireRole, requireCourseAccess } from '@/lib/roles';
 import { isKnownAuditAction, writeAuditLog } from '@/lib/audit';
 import { sendAdminManualEnrolmentEmail, sendEnrolmentEmail } from '@/lib/email';
 import { requireStepUp } from '@/lib/security';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { securityAlert } from '@/lib/security-alerts';
 
 /**
@@ -128,13 +129,131 @@ function parseCoursePace(value: unknown): { pace: 'live' | 'self_paced' } | { er
  * not silently coerced (the old code used parseFloat, which accepted
  * "150abc" as 150).
  */
-function parseCoursePrice(value: unknown): { price: number | null } | { error: string } {
-  if (value === null || value === undefined || value === '') return { price: null };
-  const amount = Number(value);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return { error: 'Prices must be positive numbers' };
+const MAX_COURSE_PRICE: Record<'USD' | 'NGN', number> = {
+  USD: 1_000_000,
+  NGN: 1_000_000_000,
+};
+
+function parsePositiveDecimalAmount(
+  value: unknown,
+  label: string,
+  maxAmount: number
+): { amount: number | null } | { error: string } {
+  if (value === null || value === undefined) return { amount: null };
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') return { amount: null };
+    if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
+      return { error: `${label} must be a positive number with up to 2 decimal places` };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return { error: `${label} must be greater than zero` };
+    }
+    if (parsed > maxAmount) {
+      return { error: `${label} cannot exceed ${maxAmount.toLocaleString('en-US')}` };
+    }
+    return { amount: Math.round(parsed * 100) / 100 };
   }
-  return { price: amount };
+  const amount = Number(value);
+  if (
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-6
+  ) {
+    return { error: `${label} must be a positive number with up to 2 decimal places` };
+  }
+  if (amount > maxAmount) {
+    return { error: `${label} cannot exceed ${maxAmount.toLocaleString('en-US')}` };
+  }
+  return { amount: Math.round(amount * 100) / 100 };
+}
+
+function parseCoursePrice(
+  value: unknown,
+  currency: 'USD' | 'NGN'
+): { price: number | null } | { error: string } {
+  const parsed = parsePositiveDecimalAmount(
+    value,
+    `${currency} sale price`,
+    MAX_COURSE_PRICE[currency]
+  );
+  if ('error' in parsed) return { error: parsed.error };
+  return { price: parsed.amount };
+}
+
+function parseCompareAtPrice(
+  value: unknown,
+  currency: 'USD' | 'NGN',
+  salePrice: number | null
+): { compareAt: number | null } | { error: string } {
+  const parsed = parsePositiveDecimalAmount(
+    value,
+    `${currency} original (compare-at) price`,
+    MAX_COURSE_PRICE[currency]
+  );
+  if ('error' in parsed) return { error: parsed.error };
+  const amount = parsed.amount;
+  if (amount === null) return { compareAt: null };
+  if (salePrice === null) {
+    return {
+      error: `Set a ${currency} sale price before adding a ${currency} original (compare-at) price`,
+    };
+  }
+  if (amount <= salePrice) {
+    return {
+      error: `${currency} original (compare-at) price must be greater than the ${currency} sale price`,
+    };
+  }
+  return { compareAt: amount };
+}
+
+type CurrencyPriceSnapshot = {
+  amount: number | null;
+  compare_at_amount: number | null;
+};
+
+function buildCurrencySnapshot(
+  rows: { currency: string; amount: number; compare_at_amount?: number | null }[] | null | undefined,
+  legacyPrice: number | null | undefined,
+  legacyCurrency: string | null | undefined
+): { usd: CurrencyPriceSnapshot; ngn: CurrencyPriceSnapshot } {
+  const usdRow = rows?.find((r) => r.currency === 'USD');
+  const ngnRow = rows?.find((r) => r.currency === 'NGN');
+  const hasRows = Boolean(usdRow || ngnRow);
+
+  const usd: CurrencyPriceSnapshot = usdRow
+    ? {
+        amount: Number(usdRow.amount),
+        compare_at_amount:
+          usdRow.compare_at_amount !== null && usdRow.compare_at_amount !== undefined
+            ? Number(usdRow.compare_at_amount)
+            : null,
+      }
+    : !hasRows && legacyCurrency === 'USD' && legacyPrice !== null && legacyPrice !== undefined
+      ? { amount: Number(legacyPrice), compare_at_amount: null }
+      : { amount: null, compare_at_amount: null };
+
+  const ngn: CurrencyPriceSnapshot = ngnRow
+    ? {
+        amount: Number(ngnRow.amount),
+        compare_at_amount:
+          ngnRow.compare_at_amount !== null && ngnRow.compare_at_amount !== undefined
+            ? Number(ngnRow.compare_at_amount)
+            : null,
+      }
+    : !hasRows && legacyCurrency === 'NGN' && legacyPrice !== null && legacyPrice !== undefined
+      ? { amount: Number(legacyPrice), compare_at_amount: null }
+      : { amount: null, compare_at_amount: null };
+
+  return { usd, ngn };
+}
+
+function priceSnapshotsEqual(
+  a: CurrencyPriceSnapshot,
+  b: CurrencyPriceSnapshot
+): boolean {
+  return a.amount === b.amount && a.compare_at_amount === b.compare_at_amount;
 }
 
 /**
@@ -166,15 +285,32 @@ async function syncCoursePrices(
   supabase: Awaited<ReturnType<typeof createClient>>,
   courseId: string,
   priceUSD: number | null,
-  priceNGN: number | null
+  priceNGN: number | null,
+  compareAtUSD: number | null = null,
+  compareAtNGN: number | null = null
 ): Promise<string | null> {
   await requireAdmin();
-  const rows: { course_id: string; currency: string; amount: number }[] = [];
+  const rows: {
+    course_id: string;
+    currency: string;
+    amount: number;
+    compare_at_amount: number | null;
+  }[] = [];
   if (priceUSD !== null) {
-    rows.push({ course_id: courseId, currency: 'USD', amount: priceUSD });
+    rows.push({
+      course_id: courseId,
+      currency: 'USD',
+      amount: priceUSD,
+      compare_at_amount: compareAtUSD,
+    });
   }
   if (priceNGN !== null) {
-    rows.push({ course_id: courseId, currency: 'NGN', amount: priceNGN });
+    rows.push({
+      course_id: courseId,
+      currency: 'NGN',
+      amount: priceNGN,
+      compare_at_amount: compareAtNGN,
+    });
   }
   if (rows.length > 0) {
     const { error } = await supabase
@@ -209,17 +345,50 @@ export async function createCourse(
 ): Promise<FormActionState> {
   const caller = await requireRole(['admin', 'super_admin']);
 
+  const rate = await checkRateLimit(
+    `admin:course_write:${caller.userId}`,
+    30,
+    600
+  );
+  if (!rate.allowed) {
+    await writeAuditLog(
+      caller.userId,
+      'create_course',
+      'course',
+      undefined,
+      { reason: 'rate_limited' },
+      { outcome: 'denied', actorRole: caller.role }
+    );
+    return {
+      error: rate.message || 'Too many requests. Please wait and try again.',
+    };
+  }
+
   const title = (formData.get('title') as string)?.trim();
   const shortDescription = (formData.get('shortDescription') as string)?.trim();
   const description = (formData.get('description') as string)?.trim();
   const categoryId = formData.get('categoryId') as string;
-  // Per-currency prices (migration 20261210000001): each optional, the
-  // student chooses at checkout. The legacy single price/currency below
-  // is derived from them (USD preferred) for code that knows one price.
-  const parsedUSD = parseCoursePrice(formData.get('priceUSD'));
+  // Per-currency prices (migrations 20261210000001 + 20261213000001):
+  // each sale price optional, students choose currency at checkout; an
+  // optional compare-at original price must exceed its sale price and is
+  // display-only (charging always uses the sale price). The legacy single
+  // price/currency below is derived from sale prices (USD preferred).
+  const parsedUSD = parseCoursePrice(formData.get('priceUSD'), 'USD');
   if ('error' in parsedUSD) return { error: parsedUSD.error };
-  const parsedNGN = parseCoursePrice(formData.get('priceNGN'));
+  const parsedNGN = parseCoursePrice(formData.get('priceNGN'), 'NGN');
   if ('error' in parsedNGN) return { error: parsedNGN.error };
+  const parsedCompareUSD = parseCompareAtPrice(
+    formData.get('compareAtUSD'),
+    'USD',
+    parsedUSD.price
+  );
+  if ('error' in parsedCompareUSD) return { error: parsedCompareUSD.error };
+  const parsedCompareNGN = parseCompareAtPrice(
+    formData.get('compareAtNGN'),
+    'NGN',
+    parsedNGN.price
+  );
+  if ('error' in parsedCompareNGN) return { error: parsedCompareNGN.error };
   const { price, currency } = legacyCoursePrice(parsedUSD.price, parsedNGN.price);
   const durationText = (formData.get('durationText') as string)?.trim() || null;
   const instructorName = (formData.get('instructorName') as string)?.trim() || null;
@@ -279,7 +448,14 @@ export async function createCourse(
 
   // Per-currency prices. If the price write fails, roll the course back:
   // a course without its prices would charge the wrong amount.
-  const priceError = await syncCoursePrices(supabase, course.id, parsedUSD.price, parsedNGN.price);
+  const priceError = await syncCoursePrices(
+    supabase,
+    course.id,
+    parsedUSD.price,
+    parsedNGN.price,
+    parsedCompareUSD.compareAt,
+    parsedCompareNGN.compareAt
+  );
   if (priceError) {
     await supabase.from('courses').delete().eq('id', course.id);
     await writeAuditLog(caller.userId, 'create_course', 'course', course.id,
@@ -289,9 +465,10 @@ export async function createCourse(
   }
 
   await writeAuditLog(caller.userId, 'create_course', 'course', course.id,
-    { title, slug, pace: parsedPace.pace, mode, difficulty_level: difficultyLevel },
+    { title, slug, pace: parsedPace.pace, mode, difficulty_level: difficultyLevel, pricing: { legacy_price: price, legacy_currency: currency, usd: { amount: parsedUSD.price, compare_at_amount: parsedCompareUSD.compareAt }, ngn: { amount: parsedNGN.price, compare_at_amount: parsedCompareNGN.compareAt } } },
     { outcome: 'success', actorRole: caller.role });
 
+  revalidatePath('/');
   revalidatePath('/admin/courses');
   revalidatePath('/admin/dashboard');
   revalidatePath('/courses');
@@ -316,7 +493,9 @@ export async function updateCourse(
 
   const hasRestrictedPrice =
     (formData.get('priceUSD') !== null && String(formData.get('priceUSD')).trim() !== '') ||
-    (formData.get('priceNGN') !== null && String(formData.get('priceNGN')).trim() !== '');
+    (formData.get('priceNGN') !== null && String(formData.get('priceNGN')).trim() !== '') ||
+    (formData.get('compareAtUSD') !== null && String(formData.get('compareAtUSD')).trim() !== '') ||
+    (formData.get('compareAtNGN') !== null && String(formData.get('compareAtNGN')).trim() !== '');
   const hasRestrictedStatus =
     formData.get('status') !== null && String(formData.get('status')).trim() !== '';
   const hasRestrictedTalk = formData.has('talkEnabled');
@@ -352,15 +531,86 @@ export async function updateCourse(
   } | null = null;
   let parsedPriceUSD: number | null = null;
   let parsedPriceNGN: number | null = null;
+  let parsedCompareAtUSD: number | null = null;
+  let parsedCompareAtNGN: number | null = null;
+  let previousPrices: {
+    usd: CurrencyPriceSnapshot;
+    ngn: CurrencyPriceSnapshot;
+  } | null = null;
+  let pricingChanged = false;
 
   if (isAdminCaller) {
-    // Per-currency prices (migration 20261210000001): admin-only.
-    const parsedUSD = parseCoursePrice(formData.get('priceUSD'));
+    const rate = await checkRateLimit(
+      `admin:course_write:${caller.userId}`,
+      30,
+      600
+    );
+    if (!rate.allowed) {
+      await writeAuditLog(
+        caller.userId,
+        'course.updated',
+        'course',
+        courseId,
+        { reason: 'rate_limited' },
+        { outcome: 'denied', actorRole: caller.role }
+      );
+      return {
+        error: rate.message || 'Too many requests. Please wait and try again.',
+      };
+    }
+
+    // Per-currency sale + compare-at prices: admin-only. requireRole /
+    // requireCourseAccess already enforce MFA (AAL2) for privileged
+    // roles on main, so no weaker if-enrolled check is added here.
+    const parsedUSD = parseCoursePrice(formData.get('priceUSD'), 'USD');
     if ('error' in parsedUSD) return { error: parsedUSD.error };
-    const parsedNGN = parseCoursePrice(formData.get('priceNGN'));
+    const parsedNGN = parseCoursePrice(formData.get('priceNGN'), 'NGN');
     if ('error' in parsedNGN) return { error: parsedNGN.error };
+    const parsedCompareUSD = parseCompareAtPrice(
+      formData.get('compareAtUSD'),
+      'USD',
+      parsedUSD.price
+    );
+    if ('error' in parsedCompareUSD) return { error: parsedCompareUSD.error };
+    const parsedCompareNGN = parseCompareAtPrice(
+      formData.get('compareAtNGN'),
+      'NGN',
+      parsedNGN.price
+    );
+    if ('error' in parsedCompareNGN) return { error: parsedCompareNGN.error };
     parsedPriceUSD = parsedUSD.price;
     parsedPriceNGN = parsedNGN.price;
+    parsedCompareAtUSD = parsedCompareUSD.compareAt;
+    parsedCompareAtNGN = parsedCompareNGN.compareAt;
+
+    const supabaseForPricing = await createClient();
+    const { data: existingCoursePricing } = await supabaseForPricing
+      .from('courses')
+      .select('price, currency, course_prices(currency, amount, compare_at_amount)')
+      .eq('id', courseId)
+      .maybeSingle();
+    previousPrices = buildCurrencySnapshot(
+      (
+        existingCoursePricing as {
+          course_prices?: {
+            currency: string;
+            amount: number;
+            compare_at_amount?: number | null;
+          }[];
+        } | null
+      )?.course_prices,
+      existingCoursePricing?.price,
+      existingCoursePricing?.currency
+    );
+    pricingChanged =
+      !priceSnapshotsEqual(previousPrices.usd, {
+        amount: parsedPriceUSD,
+        compare_at_amount: parsedCompareAtUSD,
+      }) ||
+      !priceSnapshotsEqual(previousPrices.ngn, {
+        amount: parsedPriceNGN,
+        compare_at_amount: parsedCompareAtNGN,
+      });
     const { price, currency } = legacyCoursePrice(parsedPriceUSD, parsedPriceNGN);
     const status = formData.get('status') as any;
     if (status && !['draft', 'coming_soon', 'published', 'archived'].includes(status)) {
@@ -432,7 +682,14 @@ export async function updateCourse(
     // Per-currency prices. If this write fails the course row already has
     // the new fallback price, so checkout keeps working — but the form
     // reports the error so the admin retries the save.
-    const priceError = await syncCoursePrices(supabase, courseId, parsedPriceUSD, parsedPriceNGN);
+    const priceError = await syncCoursePrices(
+      supabase,
+      courseId,
+      parsedPriceUSD,
+      parsedPriceNGN,
+      parsedCompareAtUSD,
+      parsedCompareAtNGN
+    );
     if (priceError) {
       await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
         { title, reason: priceError, partial_update: true },
@@ -442,9 +699,32 @@ export async function updateCourse(
   }
 
   await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
-    { updated_fields: { title, category_id: categoryId || null, duration_text: durationText, instructor_name: instructorName, mode: mode || 'Online', pace: parsedPace.pace, difficulty_level: difficultyLevel, ...(adminFields ? { status: adminFields.status, price: adminFields.price, currency: adminFields.currency, talk_enabled: adminFields.talk_enabled, price_usd: parsedPriceUSD, price_ngn: parsedPriceNGN } : {}), ...(imageUrl !== undefined ? { image_updated: true } : {}) } },
+    {
+      updated_fields: { title, category_id: categoryId || null, duration_text: durationText, instructor_name: instructorName, mode: mode || 'Online', pace: parsedPace.pace, difficulty_level: difficultyLevel, ...(adminFields ? { status: adminFields.status, price: adminFields.price, currency: adminFields.currency, talk_enabled: adminFields.talk_enabled, price_usd: parsedPriceUSD, price_ngn: parsedPriceNGN, compare_at_usd: parsedCompareAtUSD, compare_at_ngn: parsedCompareAtNGN } : {}), ...(imageUrl !== undefined ? { image_updated: true } : {}) },
+      ...(isAdminCaller && pricingChanged && previousPrices
+        ? {
+            price_changes: {
+              usd: {
+                before: previousPrices.usd,
+                after: {
+                  amount: parsedPriceUSD,
+                  compare_at_amount: parsedCompareAtUSD,
+                },
+              },
+              ngn: {
+                before: previousPrices.ngn,
+                after: {
+                  amount: parsedPriceNGN,
+                  compare_at_amount: parsedCompareAtNGN,
+                },
+              },
+            },
+          }
+        : {}),
+    },
     { outcome: 'success', actorRole: caller.role });
 
+  revalidatePath('/');
   revalidatePath('/admin/courses');
   revalidatePath(`/admin/courses/${courseId}`);
   revalidatePath('/admin/dashboard');

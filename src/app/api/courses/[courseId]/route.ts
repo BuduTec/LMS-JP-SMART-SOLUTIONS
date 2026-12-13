@@ -17,7 +17,7 @@ export async function GET(
   // .or() filter makes Postgres reject the query (22P02 invalid uuid).
   const courseQuery = supabase
     .from('courses')
-    .select('id, title, slug, short_description, image_url, price, currency, mode, duration_text, course_prices(currency, amount)')
+    .select('id, title, slug, short_description, image_url, price, currency, mode, duration_text, course_prices(currency, amount, compare_at_amount)')
     .eq('status', 'published');
   const { data: course } = await (
     UUID_RE.test(courseId)
@@ -26,7 +26,48 @@ export async function GET(
   ).maybeSingle();
 
   if (course) {
-    return NextResponse.json(course);
+    // Sanitise embedded prices: only known currencies with a positive
+    // sale amount, and a compare-at price only when it strictly exceeds
+    // the sale price. Never leak malformed rows to the public API.
+    const rawPrices = Array.isArray(
+      (course as { course_prices?: unknown }).course_prices
+    )
+      ? (course as {
+          course_prices: Array<{
+            currency?: unknown;
+            amount?: unknown;
+            compare_at_amount?: unknown;
+          }>;
+        }).course_prices
+      : [];
+    const sanitizedPrices = rawPrices
+      .map((row) => {
+        if (row.currency !== 'USD' && row.currency !== 'NGN') return null;
+        const amount = Number(row.amount);
+        if (!Number.isFinite(amount) || amount <= 0) return null;
+        const rawCompareAt =
+          row.compare_at_amount !== null &&
+          row.compare_at_amount !== undefined
+            ? Number(row.compare_at_amount)
+            : null;
+        const compareAt =
+          rawCompareAt !== null &&
+          Number.isFinite(rawCompareAt) &&
+          rawCompareAt > amount
+            ? rawCompareAt
+            : null;
+        return {
+          currency: row.currency,
+          amount,
+          compare_at_amount: compareAt,
+        };
+      })
+      .filter((row): row is NonNullable<typeof row> => row !== null);
+
+    return NextResponse.json({
+      ...course,
+      course_prices: sanitizedPrices,
+    });
   }
 
   return NextResponse.json({ error: 'Course not found' }, { status: 404 });

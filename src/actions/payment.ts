@@ -143,6 +143,9 @@ export async function initiatePayment(
 
   // Resolve the price FIRST, fail closed (Batch 2): no 50000 fallback,
   // no invented NGN default. An unpriced course cannot be checked out.
+  // resolveCoursePrice reads course_prices.amount (the active sale price)
+  // only — compare_at_amount is display-only and is never charged, and
+  // no client-supplied amount is ever trusted.
   let baseAmount: number;
   let chargeCurrency: CourseCurrency;
   if (requestedCurrency) {
@@ -187,6 +190,9 @@ export async function initiatePayment(
   }
 
   const amount = discount ? discount.amount : baseAmount;
+  if (!Number.isFinite(amount) || amount < 0) {
+    return { error: 'Could not calculate payment amount.' };
+  }
 
   // Generate a unique payment reference
   const reference = `JP_${Date.now()}_${Math.random()

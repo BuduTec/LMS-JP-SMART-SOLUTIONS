@@ -12,7 +12,11 @@ import { Input } from '@/components/ui/input';
 import { Lock, Loader2, CheckCircle2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { formatCurrency } from '@/lib/utils';
-import { getCoursePrices, type CourseCurrency } from '@/lib/course-prices';
+import {
+  getCoursePriceDetails,
+  getCoursePrices,
+  type CourseCurrency,
+} from '@/lib/course-prices';
 
 declare global {
   interface Window {
@@ -68,10 +72,14 @@ export default function CheckoutPage() {
   // course is priced in; the server re-resolves the price and refuses
   // anything else.
   const prices = course ? getCoursePrices(course) : {};
+  const priceDetails = course ? getCoursePriceDetails(course) : {};
   const availableCurrencies = (['USD', 'NGN'] as const).filter(
     (c) => prices[c] !== undefined
   );
+  const selectedPriceDetail = priceDetails[currency];
   const priceInCurrency = prices[currency] ?? 0;
+  const compareAtInCurrency = selectedPriceDetail?.compareAtAmount ?? null;
+  const saleDiscountPercent = selectedPriceDetail?.discountPercent ?? null;
 
   // Changing currency voids the discount: it was validated against the
   // other currency's price. The code stays typed in; the student taps
@@ -291,16 +299,44 @@ export default function CheckoutPage() {
               </div>
 
               <div className="border-t pt-4 space-y-2">
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Course price</span>
-                  <span
-                    className={
-                      appliedDiscount ? 'line-through text-muted-foreground' : ''
-                    }
-                  >
-                    {formatCurrency(originalAmount, currency)}
-                  </span>
-                </div>
+                {compareAtInCurrency !== null && saleDiscountPercent !== null ? (
+                  <>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-muted-foreground">Original price</span>
+                      <span className="line-through text-muted-foreground">
+                        {formatCurrency(compareAtInCurrency, currency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-sm">
+                      <span className="text-muted-foreground flex items-center gap-2">
+                        <span>Sale price</span>
+                        <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                          {saleDiscountPercent}% off
+                        </span>
+                      </span>
+                      <span
+                        className={
+                          appliedDiscount
+                            ? 'line-through text-muted-foreground'
+                            : 'font-semibold'
+                        }
+                      >
+                        {formatCurrency(originalAmount, currency)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Course price</span>
+                    <span
+                      className={
+                        appliedDiscount ? 'line-through text-muted-foreground' : ''
+                      }
+                    >
+                      {formatCurrency(originalAmount, currency)}
+                    </span>
+                  </div>
+                )}
                 {appliedDiscount && (
                   <>
                     <div className="flex justify-between text-sm text-green-600">
@@ -393,6 +429,11 @@ export default function CheckoutPage() {
                     </Button>
                   </div>
                 )}
+                <p className="mt-2.5 text-xs text-muted-foreground">
+                  {compareAtInCurrency !== null
+                    ? 'Promo codes apply on top of the sale price. One code per checkout.'
+                    : 'One discount code may be applied per checkout.'}
+                </p>
               </CardContent>
             </Card>
 
@@ -405,21 +446,37 @@ export default function CheckoutPage() {
                   <div>
                     <p className="text-sm font-medium mb-2">Pay in</p>
                     <div className="grid grid-cols-2 gap-2">
-                      {availableCurrencies.map((c) => (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => handleCurrencyChange(c)}
-                          className={`rounded-lg border px-3 py-2.5 text-sm font-semibold transition-colors ${
-                            currency === c
-                              ? 'border-primary bg-primary/10 text-primary'
-                              : 'border-input bg-background hover:bg-muted'
-                          }`}
-                        >
-                          {c === 'USD' ? 'USD ($)' : 'NGN (₦)'} —{' '}
-                          {formatCurrency(prices[c], c)}
-                        </button>
-                      ))}
+                      {availableCurrencies.map((c) => {
+                        const detail = priceDetails[c];
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => handleCurrencyChange(c)}
+                            className={`rounded-lg border px-3 py-2.5 text-sm font-semibold transition-colors ${
+                              currency === c
+                                ? 'border-primary bg-primary/10 text-primary'
+                                : 'border-input bg-background hover:bg-muted'
+                            }`}
+                          >
+                            <div>
+                              {c === 'USD' ? 'USD ($)' : 'NGN (₦)'} —{' '}
+                              {formatCurrency(prices[c], c)}
+                            </div>
+                            {detail?.compareAtAmount != null &&
+                              detail.discountPercent != null && (
+                                <div className="mt-0.5 flex items-center justify-center gap-1.5 text-xs font-normal">
+                                  <span className="line-through text-muted-foreground">
+                                    {formatCurrency(detail.compareAtAmount, c)}
+                                  </span>
+                                  <span className="font-bold text-emerald-700">
+                                    {detail.discountPercent}% off
+                                  </span>
+                                </div>
+                              )}
+                          </button>
+                        );
+                      })}
                     </div>
                     <p className="text-xs text-muted-foreground mt-2">
                       Choose the currency you want to pay in. Each price is

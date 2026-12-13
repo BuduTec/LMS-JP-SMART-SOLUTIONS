@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/server';
 import { formatCurrency, formatDuration } from '@/lib/utils';
-import { getCoursePrices } from '@/lib/course-prices';
+import { getCoursePriceDetails, type CoursePriceDetail } from '@/lib/course-prices';
 import { headers } from 'next/headers';
 import { Badge } from '@/components/ui/badge';
 import { SITE_CONFIG } from '@/lib/constants';
@@ -325,7 +325,7 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
     .from('courses')
     .select(`
       *,
-      course_prices(currency, amount),
+      course_prices(currency, amount, compare_at_amount),
       category:categories(id, name, slug),
       instructor:profiles!courses_instructor_id_fkey(id, full_name, bio, avatar_url),
       modules(
@@ -369,17 +369,15 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
         ? formatDuration(course.total_duration_minutes)
         : course.duration_text || 'Self-paced';
 
-  // Per-currency prices (migration 20261210000001): show both when the
-  // admin set both, otherwise the single price as before.
-  const prices = getCoursePrices(course);
-  const hasPrice = prices.USD !== undefined || prices.NGN !== undefined;
-  // Enrolment is only offered for a published, priced course (kept from
-  // main; the Studio copy regressed this to coming_soon-only).
+  // Per-currency prices (migrations 20261210000001 + 20261213000001): show
+  // each configured currency with optional strikethrough original price.
+  const priceDetails = getCoursePriceDetails(course);
+  const priceEntries = (['USD', 'NGN'] as const)
+    .map((currency) => priceDetails[currency])
+    .filter((detail): detail is CoursePriceDetail => Boolean(detail));
+  const hasPrice = priceEntries.length > 0;
+  // Enrolment is only offered for a published, priced course.
   const canEnrol = course.status === 'published' && hasPrice;
-  const priceLabel =
-    prices.USD !== undefined && prices.NGN !== undefined
-      ? `${formatCurrency(prices.USD, 'USD')} · ${formatCurrency(prices.NGN, 'NGN')}`
-      : formatCurrency(course.price, course.currency);
 
   const descriptionBlocks = parseStructuredBlocks(course.description);
   const targetAudienceBlocks = parseStructuredBlocks(course.target_audience);
@@ -709,10 +707,34 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
                 <span className="text-xs text-jpmuted uppercase tracking-wider font-semibold">
                   Course Investment
                 </span>
-                <div className="text-3xl font-extrabold text-jpdark mt-1">
-                  {priceLabel}
-                </div>
-                <p className="text-xs text-jpmuted mt-1">
+                {priceEntries.length === 0 ? (
+                  <div className="text-3xl font-extrabold text-jpdark mt-1">Price TBC</div>
+                ) : (
+                  <div className="mt-1.5 space-y-2">
+                    {priceEntries.map((entry) => (
+                      <div key={entry.currency} className="flex flex-wrap items-baseline gap-2">
+                        <span
+                          className={`${
+                            priceEntries.length > 1 ? 'text-2xl' : 'text-3xl'
+                          } font-extrabold text-jpdark`}
+                        >
+                          {formatCurrency(entry.amount, entry.currency)}
+                        </span>
+                        {entry.compareAtAmount !== null && entry.discountPercent !== null && (
+                          <>
+                            <span className="text-sm sm:text-base font-medium text-jpmuted line-through">
+                              {formatCurrency(entry.compareAtAmount, entry.currency)}
+                            </span>
+                            <span className="inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                              {entry.discountPercent}% OFF
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="text-xs text-jpmuted mt-2">
                   Single payment • Full lifetime access to lessons & workbooks
                 </p>
               </div>

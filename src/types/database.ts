@@ -6,6 +6,9 @@
 // field, so this edit is safe to overwrite.
 // Hand edit 12 Dec 2026: email_deliveries added to match migration
 // 20261212000004_email_delivery_log.sql.
+// Hand edit 13 Dec 2026: course_prices added to match migrations
+// 20261210000001_create_course_prices.sql and
+// 20261213000001_add_course_prices_compare_at.sql.
 export type Json =
   | string
   | number
@@ -225,6 +228,44 @@ export type Database = {
             columns: ["instructor_id"]
             isOneToOne: false
             referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      course_prices: {
+        Row: {
+          amount: number
+          compare_at_amount: number | null
+          course_id: string
+          created_at: string
+          currency: string
+          id: string
+          updated_at: string
+        }
+        Insert: {
+          amount: number
+          compare_at_amount?: number | null
+          course_id: string
+          created_at?: string
+          currency: string
+          id?: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          compare_at_amount?: number | null
+          course_id?: string
+          created_at?: string
+          currency?: string
+          id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "course_prices_course_id_fkey"
+            columns: ["course_id"]
+            isOneToOne: false
+            referencedRelation: "courses"
             referencedColumns: ["id"]
           },
         ]

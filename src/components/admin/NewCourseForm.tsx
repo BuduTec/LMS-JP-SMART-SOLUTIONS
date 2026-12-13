@@ -75,52 +75,83 @@ export function NewCourseForm({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="categoryId">Category</Label>
-              <select
-                id="categoryId"
-                name="categoryId"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
-              >
-                <option value="">Select Category</option>
-                {(categories || []).map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="categoryId">Category</Label>
+            <select
+              id="categoryId"
+              name="categoryId"
+              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
+            >
+              <option value="">Select Category</option>
+              {(categories || []).map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.name}
+                </option>
+              ))}
+            </select>
+          </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="priceUSD">Price (USD)</Label>
-              <Input
-                id="priceUSD"
-                name="priceUSD"
-                type="number"
-                min="0"
-                step="any"
-                placeholder="e.g. 150"
-              />
-              <p className="text-xs text-jpmuted">
-                Optional. Set one or both — students choose their currency at checkout.
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-jpdark">Per-Currency Pricing</h3>
+              <p className="text-xs text-jpmuted mt-0.5">
+                Optional. Set one or both currencies — students choose their currency at checkout.
+                When an original (compare-at) price is higher than the sale price, students see the
+                strikethrough savings while being charged (and applying coupons to) the sale price.
               </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="priceUSD">Sale Price (USD)</Label>
+                <Input
+                  id="priceUSD"
+                  name="priceUSD"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="e.g. 150"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="compareAtUSD">Original / Compare-at (USD)</Label>
+                <Input
+                  id="compareAtUSD"
+                  name="compareAtUSD"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="e.g. 220"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="priceNGN">Sale Price (NGN)</Label>
+                <Input
+                  id="priceNGN"
+                  name="priceNGN"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="e.g. 250000"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="compareAtNGN">Original / Compare-at (NGN)</Label>
+                <Input
+                  id="compareAtNGN"
+                  name="compareAtNGN"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="e.g. 350000"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="priceNGN">Price (NGN)</Label>
-              <Input
-                id="priceNGN"
-                name="priceNGN"
-                type="number"
-                min="0"
-                step="any"
-                placeholder="e.g. 250000"
-              />
-            </div>
-
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="durationText">Duration</Label>
               <Input id="durationText" name="durationText" placeholder="e.g. 12 days" />
