@@ -1,7 +1,12 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { createAdminClient } from '@/lib/supabase/server';
-import { expectedPaymentAmount, minorUnitsEqual } from '@/lib/payments';
+import {
+  buildVerifiedPaymentMetadata,
+  expectedPaymentAmount,
+  parsePaystackFeeMinor,
+  validateVerifiedPaymentAmount,
+} from '@/lib/payments';
 import { resolveCoursePrice, isCourseCurrency } from '@/lib/course-prices';
 import { logPaymentEvent } from '@/lib/payment-audit';
 import { notifyUsers } from '@/lib/notifications';
@@ -165,17 +170,15 @@ export async function POST(request: NextRequest) {
         expectedCourse,
         payment.discount_amount
       );
-      const amountMatches =
-        expected !== null &&
-        expected.amount > 0 &&
-        typeof data.amount === 'number' &&
-        minorUnitsEqual(data.amount, payment.amount) &&
-        minorUnitsEqual(data.amount, expected.amount);
-      const currencyMatches =
-        expected !== null &&
-        data.currency === payment.currency &&
-        payment.currency === expected.currency;
-      if (!amountMatches || !currencyMatches) {
+      const paystackFeeMinor = parsePaystackFeeMinor(data?.fees);
+      const amountValidation = validateVerifiedPaymentAmount({
+        expected,
+        paymentRowAmount: payment.amount,
+        paymentRowCurrency: payment.currency,
+        verifiedAmountMinor: data?.amount,
+        verifiedCurrency: data?.currency,
+      });
+      if (!amountValidation.valid) {
         console.error(`[webhook] Amount/currency mismatch for reference: ${reference}`, {
           charged: data.amount,
           chargedCurrency: data.currency,
@@ -197,10 +200,13 @@ export async function POST(request: NextRequest) {
           currency: data.currency ?? null,
           actorId: payment.student_id,
           details: {
+            reason: amountValidation.reason,
             rowAmount: payment.amount,
             rowCurrency: payment.currency,
             expectedAmount: expected?.amount ?? null,
             expectedCurrency: expected?.currency ?? null,
+            expectedMinor: amountValidation.expectedMinor,
+            chargedAmountMinor: amountValidation.verifiedAmountMinor,
           },
         });
         return NextResponse.json({ received: true });
@@ -209,12 +215,22 @@ export async function POST(request: NextRequest) {
       // Atomic claim (Batch 2): only the path that moves
       // pending/failed -> successful fulfils. A DB error returns 500
       // so Paystack retries; losing the race returns 200.
+      const { metadata: verifiedMetadata, netAmountMinor } =
+        buildVerifiedPaymentMetadata({
+          existingMetadata: payment.metadata,
+          expectedMinor: amountValidation.expectedMinor,
+          chargedAmountMinor: amountValidation.verifiedAmountMinor,
+          customerFeeMinor: amountValidation.feeSurchargeMinor,
+          paystackFeeMinor,
+          currency: payment.currency,
+        });
       const { data: claimed, error: claimError } = await supabase
         .from('payments')
         .update({
           status: 'successful',
           paystack_transaction_id:
             data.id !== undefined && data.id !== null ? String(data.id) : null,
+          metadata: verifiedMetadata,
           verified_at: new Date().toISOString(),
         })
         .eq('id', payment.id)
@@ -331,9 +347,16 @@ export async function POST(request: NextRequest) {
         provider: 'paystack',
         reference,
         paymentId: payment.id,
-        amountMinor: typeof data.amount === 'number' ? data.amount : null,
+        amountMinor: amountValidation.verifiedAmountMinor,
         currency: data.currency ?? null,
         actorId: payment.student_id,
+        details: {
+          expectedAmountMinor: amountValidation.expectedMinor,
+          chargedAmountMinor: amountValidation.verifiedAmountMinor,
+          customerFeeMinor: amountValidation.feeSurchargeMinor,
+          paystackFeeMinor,
+          netAmountMinor,
+        },
       });
 
       return NextResponse.json({ received: true });
