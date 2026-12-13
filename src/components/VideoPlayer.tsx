@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, RefreshCw } from 'lucide-react';
+import { AlertCircle, Maximize2, Minimize2, RefreshCw } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 
 // Lesson videos are hosted on YouTube (Unlisted) — decision 9 Dec 2026.
@@ -24,6 +24,16 @@ interface TokenResponse {
 const YOUTUBE_EMBED_ORIGIN = 'https://www.youtube-nocookie.com';
 const PROGRESS_INTERVAL_MS = 15_000;
 
+interface FullscreenDocument extends Document {
+  webkitFullscreenEnabled?: boolean;
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+}
+
+interface FullscreenDivElement extends HTMLDivElement {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+}
+
 export function VideoPlayer({
   lessonId,
   initialPosition = 0,
@@ -33,7 +43,22 @@ export function VideoPlayer({
   const [embedUrl, setEmbedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenSupported, setFullscreenSupported] = useState(false);
+  // iPhone Safari cannot fullscreen a div: keep YouTube native fullscreen
+  // there instead of removing fullscreen entirely with fs=0.
+  const [wrapperFullscreen] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    const doc = document as FullscreenDocument;
+    const proto = HTMLDivElement.prototype as FullscreenDivElement;
+    return Boolean(
+      (doc.fullscreenEnabled ?? doc.webkitFullscreenEnabled ?? false) &&
+        (typeof proto.requestFullscreen === 'function' ||
+          typeof proto.webkitRequestFullscreen === 'function')
+    );
+  });
 
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const handshakeReceivedRef = useRef(false);
   const currentPositionRef = useRef<number>(Math.max(0, Math.floor(initialPosition)));
@@ -247,6 +272,65 @@ export function VideoPlayer({
     };
   }, [embedUrl, flushWatchAccumulator, sendListeningHandshake, sendProgress]);
 
+  // Detect wrapper fullscreen support once mounted and track fullscreen state.
+  useEffect(() => {
+    if (!embedUrl) {
+      setFullscreenSupported(false);
+      setIsFullscreen(false);
+      return;
+    }
+
+    const doc = document as FullscreenDocument;
+    const el = wrapperRef.current as FullscreenDivElement | null;
+    const docAllows = Boolean(
+      doc.fullscreenEnabled ?? doc.webkitFullscreenEnabled ?? false
+    );
+    const elCanRequest = Boolean(
+      el &&
+        (typeof el.requestFullscreen === 'function' ||
+          typeof el.webkitRequestFullscreen === 'function')
+    );
+    setFullscreenSupported(docAllows && elCanRequest);
+
+    const handleFullscreenChange = () => {
+      const currentFs =
+        doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+      setIsFullscreen(Boolean(wrapperRef.current && currentFs === wrapperRef.current));
+    };
+
+    handleFullscreenChange();
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+    };
+  }, [embedUrl]);
+
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as FullscreenDocument;
+    const el = wrapperRef.current as FullscreenDivElement | null;
+    if (!el) return;
+
+    const currentFs = doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+    try {
+      if (currentFs === el) {
+        if (typeof doc.exitFullscreen === 'function') {
+          await doc.exitFullscreen();
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          await doc.webkitExitFullscreen();
+        }
+      } else if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        await el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Browser denied fullscreen (e.g. policy or lost user activation).
+    }
+  }, []);
+
   if (loading) {
     return (
       <div className="w-full aspect-video bg-slate-950 flex flex-col items-center justify-center text-white space-y-3">
@@ -280,6 +364,12 @@ export function VideoPlayer({
   if (start > 0) {
     srcUrl.searchParams.set('start', String(start));
   }
+  // Disable YouTube's native iframe fullscreen so entering fullscreen always
+  // goes through the wrapper container where click-guards stay mounted.
+  // Where wrapper fullscreen is unsupported, keep native fullscreen.
+  if (wrapperFullscreen) {
+    srcUrl.searchParams.set('fs', '0');
+  }
 
   const blockYouTubeNavigation = (
     e: React.MouseEvent<HTMLDivElement>
@@ -289,8 +379,13 @@ export function VideoPlayer({
   };
 
   return (
-    <div className="relative aspect-video w-full bg-black group overflow-hidden select-none">
-      {/* YouTube IFrame Player (privacy-enhanced mode) */}
+    <div
+      ref={wrapperRef}
+      className={`relative bg-black group overflow-hidden select-none ${
+        isFullscreen ? 'w-full h-full' : 'aspect-video w-full'
+      }`}
+    >
+      {/* YouTube IFrame Player (privacy-enhanced mode, iframe fullscreen disabled) */}
       <iframe
         ref={iframeRef}
         src={srcUrl.toString()}
@@ -298,13 +393,14 @@ export function VideoPlayer({
         onLoad={sendListeningHandshake}
         className="w-full h-full border-0 absolute inset-0"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-        allowFullScreen
+        allowFullScreen={!wrapperFullscreen}
       />
 
       {/* Transparent click-guards (keep YouTube branding 100% visible per ToS,
           block outbound links on title/channel bar and bottom-right YouTube logo,
-          while keeping center play/pause, bottom-left controls, seek bar, and
-          bottom-right fullscreen usable). */}
+          while keeping center play/pause, bottom-left controls, and seek bar
+          usable in both inline and wrapper-fullscreen modes). With fs=0, the
+          YouTube logo sits at the bottom-right corner. */}
       <div
         aria-hidden="true"
         data-testid="yt-title-channel-guard"
@@ -321,8 +417,30 @@ export function VideoPlayer({
         onMouseDown={blockYouTubeNavigation}
         onAuxClick={blockYouTubeNavigation}
         onContextMenu={blockYouTubeNavigation}
-        className="absolute bottom-0 right-[44px] sm:right-[52px] z-20 h-8 sm:h-9 w-[60px] sm:w-[68px] bg-transparent pointer-events-auto"
+        className={`absolute bottom-0 z-20 h-8 sm:h-9 bg-transparent pointer-events-auto ${
+          wrapperFullscreen
+            ? 'right-0 w-[76px] sm:w-[88px]'
+            : 'right-[44px] sm:right-[52px] w-[60px] sm:w-[68px]'
+        }`}
       />
+
+      {/* Custom wrapper fullscreen button (hidden when browser lacks support) */}
+      {fullscreenSupported && (
+        <button
+          type="button"
+          data-testid="custom-fullscreen-btn"
+          onClick={() => void toggleFullscreen()}
+          aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+          title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+          className="absolute bottom-14 right-4 z-30 inline-flex items-center justify-center h-9 w-9 rounded-lg bg-black/70 hover:bg-black/90 text-white border border-white/15 backdrop-blur-sm transition-all opacity-80 group-hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          {isFullscreen ? (
+            <Minimize2 className="h-4 w-4" />
+          ) : (
+            <Maximize2 className="h-4 w-4" />
+          )}
+        </button>
+      )}
 
       {/* Dynamic Security Watermark Overlay */}
       <div className="absolute top-4 right-4 pointer-events-none z-30 opacity-40 hover:opacity-20 transition-opacity">
