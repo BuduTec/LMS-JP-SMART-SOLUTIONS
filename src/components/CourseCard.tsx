@@ -1,11 +1,12 @@
 import React from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
 import { Clock, BookOpen, ArrowRight } from 'lucide-react';
 import { Course } from '@/types';
 import { formatCurrency, formatDuration } from '@/lib/utils';
 import { getCoursePriceDetails, type CoursePriceDetail } from '@/lib/course-prices';
 import { Badge } from '@/components/ui/badge';
+import { CourseSlideshow } from '@/components/CourseSlideshow';
+import { courseSlideImages } from '@/lib/course-slides';
 
 interface CourseCardProps {
   course: Course;
@@ -36,13 +37,9 @@ export function CourseCard({ course }: CourseCardProps) {
     <div className="card-jp card-jp-hover flex flex-col h-full overflow-hidden group border border-[#E1EBF5]">
       {/* Course Image / Flyer */}
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F4F8FC] border-b border-[#E1EBF5]">
-        <Image
-          src={course.image_url || defaultPlaceholder}
+        <CourseSlideshow
+          images={courseSlideImages(course, defaultPlaceholder)}
           alt={course.title}
-          fill
-          referrerPolicy="no-referrer"
-          sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
-          className="object-contain p-2 sm:p-3"
         />
       </div>
 

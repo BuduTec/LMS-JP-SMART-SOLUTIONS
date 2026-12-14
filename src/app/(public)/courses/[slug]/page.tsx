@@ -1,6 +1,5 @@
 import React from 'react';
 import { notFound } from 'next/navigation';
-import Image from 'next/image';
 import Link from 'next/link';
 import { Metadata } from 'next';
 import {
@@ -22,6 +21,8 @@ import { headers } from 'next/headers';
 import { Badge } from '@/components/ui/badge';
 import { SITE_CONFIG } from '@/lib/constants';
 import { Course, Module, Lesson, LessonType } from '@/types';
+import { CourseSlideshow } from '@/components/CourseSlideshow';
+import { courseSlideImages } from '@/lib/course-slides';
 
 export const dynamic = 'force-dynamic';
 
@@ -326,6 +327,7 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
     .select(`
       *,
       course_prices(currency, amount, compare_at_amount),
+      course_images(id, image_url, sort_order, created_at),
       category:categories(id, name, slug),
       instructor:profiles!courses_instructor_id_fkey(id, full_name, bio, avatar_url),
       modules(
@@ -526,13 +528,10 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
             </div>
 
             <div className="relative aspect-[4/3] sm:aspect-[16/10] w-full max-h-[540px] rounded-[22px] overflow-hidden shadow-jpcard border border-[#E1EBF5] bg-[#F4F8FC]">
-              <Image
-                src={course.image_url || defaultImage}
+              <CourseSlideshow
+                images={courseSlideImages(course, defaultImage)}
                 alt={course.title}
-                fill
                 priority
-                sizes="(max-width: 1024px) 100vw, 66vw"
-                referrerPolicy="no-referrer"
                 className="object-contain p-2 sm:p-4"
               />
             </div>

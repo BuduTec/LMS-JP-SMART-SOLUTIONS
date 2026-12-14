@@ -1340,3 +1340,147 @@ export async function toggleFeatureFlagAction(
   }
 }
 
+
+/**
+ * Course slideshow slides (14 Dec 2026, migration 20261214000004).
+ * Cover (courses.image_url) is slide 1; these actions manage the extra
+ * slides in course_images. Uploads store the original file bytes in the
+ * course-images bucket — no resize, no recompression — and the public
+ * slideshow renders them unoptimized, so quality is preserved end to end.
+ */
+function revalidateCourseSlides(courseId: string) {
+  revalidatePath('/');
+  revalidatePath('/courses');
+  revalidatePath(`/admin/courses/${courseId}`);
+}
+
+export async function addCourseSlide(
+  courseId: string,
+  prevState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const caller = await requireRole(['admin', 'super_admin']);
+  const file = formData.get('slideImage');
+  if (!(file instanceof File) || file.size === 0) {
+    return { error: 'Choose an image file for the new slide.' };
+  }
+  // Slides are photos: raster formats only (no SVG/scriptable uploads).
+  if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'].includes(file.type)) {
+    return { error: 'Slide must be a PNG, JPG, WebP, GIF or AVIF image.' };
+  }
+  const supabase = await createClient();
+  const { data: course } = await supabase
+    .from('courses').select('id').eq('id', courseId).maybeSingle();
+  if (!course) return { error: 'Course not found.' };
+  const { count } = await supabase
+    .from('course_images').select('id', { count: 'exact', head: true })
+    .eq('course_id', courseId);
+  if ((count ?? 0) >= 10) return { error: 'A course can have at most 10 extra slides.' };
+  const uploaded = await uploadCourseImage(file);
+  if ('error' in uploaded) return { error: uploaded.error };
+
+  const { data: last } = await supabase
+    .from('course_images')
+    .select('sort_order')
+    .eq('course_id', courseId)
+    .order('sort_order', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const { error } = await supabase.from('course_images').insert({
+    course_id: courseId,
+    image_url: uploaded.url,
+    sort_order: (last?.sort_order ?? 0) + 1,
+  });
+  if (error) {
+    const marker = `/storage/v1/object/public/${COURSE_IMAGE_BUCKET}/`;
+    const idx = uploaded.url.indexOf(marker);
+    if (idx >= 0) {
+      const admin = await createAdminClient();
+      await admin.storage.from(COURSE_IMAGE_BUCKET)
+        .remove([decodeURIComponent(uploaded.url.slice(idx + marker.length))]);
+    }
+    return { error: error.message || 'Could not add the slide.' };
+  }
+  await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
+    { slide_added: true }, { outcome: 'success', actorRole: caller.role });
+  revalidateCourseSlides(courseId);
+  return { success: 'Slide added' };
+}
+
+export async function removeCourseSlide(
+  courseId: string,
+  slideId: string
+): Promise<FormActionState> {
+  const caller = await requireRole(['admin', 'super_admin']);
+  const supabase = await createClient();
+  const { data: slide } = await supabase
+    .from('course_images')
+    .select('id, image_url')
+    .eq('id', slideId)
+    .eq('course_id', courseId)
+    .maybeSingle();
+  if (!slide) return { error: 'Slide not found.' };
+  const { error } = await supabase
+    .from('course_images')
+    .delete()
+    .eq('id', slideId)
+    .eq('course_id', courseId);
+  if (error) return { error: error.message || 'Could not remove the slide.' };
+
+  // Best-effort storage cleanup for files in our own bucket, only when
+  // nothing else references the same URL (cover or another slide).
+  const [{ data: cover }, { count: otherSlides }] = await Promise.all([
+    supabase.from('courses').select('image_url').eq('id', courseId).maybeSingle(),
+    supabase.from('course_images').select('id', { count: 'exact', head: true })
+      .eq('image_url', slide.image_url),
+  ]);
+  const marker = `/storage/v1/object/public/${COURSE_IMAGE_BUCKET}/`;
+  const markerIndex = slide.image_url.indexOf(marker);
+  if (markerIndex >= 0 && cover?.image_url !== slide.image_url && (otherSlides ?? 0) === 0) {
+    const path = decodeURIComponent(slide.image_url.slice(markerIndex + marker.length));
+    const admin = await createAdminClient();
+    await admin.storage.from(COURSE_IMAGE_BUCKET).remove([path]);
+  }
+  await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
+    { slide_removed: true }, { outcome: 'success', actorRole: caller.role });
+  revalidateCourseSlides(courseId);
+  return { success: 'Slide removed' };
+}
+
+export async function moveCourseSlide(
+  courseId: string,
+  slideId: string,
+  direction: 'up' | 'down'
+): Promise<FormActionState> {
+  const caller = await requireRole(['admin', 'super_admin']);
+  if (direction !== 'up' && direction !== 'down') return { error: 'Invalid direction.' };
+  const supabase = await createClient();
+  const { data: slides } = await supabase
+    .from('course_images')
+    .select('id, sort_order')
+    .eq('course_id', courseId)
+    .order('sort_order', { ascending: true })
+    .order('created_at', { ascending: true });
+  if (!slides) return { error: 'Could not load slides.' };
+  const index = slides.findIndex((slide) => slide.id === slideId);
+  const swapWith = direction === 'up' ? index - 1 : index + 1;
+  if (index < 0 || swapWith < 0 || swapWith >= slides.length) {
+    return { error: 'Slide is already at that end.' };
+  }
+  // Renumber the whole list in the new order (1..n) so duplicate or
+  // gapped sort_order values can never make the order ambiguous.
+  const reordered = [...slides];
+  [reordered[index], reordered[swapWith]] = [reordered[swapWith], reordered[index]];
+  for (let i = 0; i < reordered.length; i++) {
+    const { error } = await supabase
+      .from('course_images')
+      .update({ sort_order: i + 1, updated_at: new Date().toISOString() })
+      .eq('id', reordered[i].id)
+      .eq('course_id', courseId);
+    if (error) return { error: error.message || 'Could not reorder slides.' };
+  }
+  await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
+    { slide_reordered: true }, { outcome: 'success', actorRole: caller.role });
+  revalidateCourseSlides(courseId);
+  return { success: 'Slide order updated' };
+}

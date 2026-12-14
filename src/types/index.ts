@@ -59,6 +59,16 @@ export interface Course {
     amount: number;
     compare_at_amount?: number | null;
   }[] | null;
+  /**
+   * Extra slideshow slides (migration 20261214000004), in admin order.
+   * The cover (image_url) is always slide 1; these follow it.
+   */
+  course_images?: {
+    id: string;
+    image_url: string;
+    sort_order: number;
+    created_at?: string;
+  }[] | null;
   duration_text: string | null;
   difficulty_level: DifficultyLevel | null;
   mode: string;
