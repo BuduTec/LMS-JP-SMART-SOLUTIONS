@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { Course, Module } from '@/types';
 import { EditCourseForm } from '@/components/admin/EditCourseForm';
+import { CourseSlidesManager } from '@/components/admin/CourseSlidesManager';
 import { Card, CardContent } from '@/components/ui/card';
 import { ArrowLeft, BookOpen } from 'lucide-react';
 
@@ -21,6 +22,7 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
     .select(`
       *,
       course_prices(currency, amount, compare_at_amount),
+        course_images(id, image_url, sort_order),
       modules(
         id,
         title,
@@ -62,6 +64,11 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
       </div>
 
       <EditCourseForm course={course} categories={categories} />
+      <CourseSlidesManager
+        courseId={course.id}
+        coverUrl={course.image_url}
+        slides={course.course_images ?? []}
+      />
 
       {/* Curriculum Manager */}
       <Card className="border border-slate-200 bg-white">
