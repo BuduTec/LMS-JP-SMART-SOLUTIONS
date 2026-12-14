@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import toast from 'react-hot-toast';
-import { initiatePayment } from '@/actions/payment';
+import { initiatePayment, checkAlreadyEnrolled } from '@/actions/payment';
 import { validateDiscountCodeAction } from '@/actions/discount';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -66,6 +66,10 @@ export default function CheckoutPage() {
   // USD — the legacy fallback price is USD-preferred — unless the course
   // is only priced in NGN.
   const [currency, setCurrency] = useState<CourseCurrency>('USD');
+  // Already-enrolled guard: never offer Pay to a student who already
+  // has access. Server initiatePayment enforces the same rule.
+  const [alreadyEnrolled, setAlreadyEnrolled] = useState(false);
+  const [checkingEnrolment, setCheckingEnrolment] = useState(true);
 
   // Prices the course actually has, from course_prices with the legacy
   // single price as fallback. The student can only pick a currency the
@@ -119,6 +123,21 @@ export default function CheckoutPage() {
     loadCourse();
   }, [courseId]);
 
+  useEffect(() => {
+    let cancelled = false;
+    checkAlreadyEnrolled(courseId)
+      .then((result) => {
+        if (!cancelled && result.enrolled) setAlreadyEnrolled(true);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCheckingEnrolment(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [courseId]);
+
   // Auto-apply discount code from URL (once the course — and its
   // currency — has loaded, so the discount is validated in the right one)
   useEffect(() => {
@@ -170,6 +189,9 @@ export default function CheckoutPage() {
       );
 
       if ('error' in initResult && initResult.error) {
+        if ('alreadyEnrolled' in initResult && initResult.alreadyEnrolled) {
+          setAlreadyEnrolled(true);
+        }
         toast.error(initResult.error);
         setInitiating(false);
         return;
@@ -254,7 +276,21 @@ export default function CheckoutPage() {
         </p>
       </div>
 
-      {loading ? (
+      {alreadyEnrolled ? (
+        <Card>
+          <CardContent className="py-12 text-center space-y-4">
+            <CheckCircle2 className="h-10 w-10 mx-auto text-green-600" />
+            <p className="text-lg font-medium">You are already enrolled</p>
+            <p className="text-muted-foreground">
+              You already have access to this course. No further payment is
+              needed.
+            </p>
+            <Button asChild>
+              <Link href={`/student/courses/${courseId}`}>Go to course</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      ) : loading ? (
         <Card>
           <CardContent className="flex items-center justify-center py-16">
             <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -496,7 +532,12 @@ export default function CheckoutPage() {
                   className="w-full"
                   size="lg"
                   onClick={handlePaystackPayment}
-                  disabled={processing || initiating || !hasAvailablePrice}
+                  disabled={
+                    processing ||
+                    initiating ||
+                    checkingEnrolment ||
+                    !hasAvailablePrice
+                  }
                 >
                   {initiating ? (
                     <>

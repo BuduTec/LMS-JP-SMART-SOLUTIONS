@@ -22,6 +22,7 @@ import {
   isCourseCurrency,
   type CourseCurrency,
 } from '@/lib/course-prices';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 // Paystack keys required for paid checkout. There is NO simulated
 // payment path in this file (audit C1, fixed 4 Dec 2026): without the
@@ -94,6 +95,44 @@ async function consumeDiscountForPayment(
   }
 }
 
+/**
+ * True when the signed-in user already has a current (active,
+ * unexpired) enrolment in the course. Throws on lookup failure so
+ * callers fail closed instead of risking a duplicate charge.
+ */
+async function hasCurrentEnrolment(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  courseId: string
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('enrolments')
+    .select('id')
+    .eq('student_id', userId)
+    .eq('course_id', courseId)
+    .eq('is_active', true)
+    .or(notExpiredFilter())
+    .maybeSingle();
+  if (error) throw error;
+  return Boolean(data);
+}
+
+/** Checkout UI guard: is the signed-in user already enrolled? */
+export async function checkAlreadyEnrolled(courseId: string) {
+  getSupabaseConfig();
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { enrolled: false };
+  try {
+    return { enrolled: await hasCurrentEnrolment(supabase, user.id, courseId) };
+  } catch (err) {
+    console.error('Enrolment check failed:', err);
+    return { enrolled: false, error: 'Could not check your enrolment status.' };
+  }
+}
+
 export async function initiatePayment(
   courseId: string,
   discountCode?: string,
@@ -146,6 +185,25 @@ export async function initiatePayment(
   // covers admin callers, for whom RLS would return the row).
   if (course.status !== 'published') {
     return { error: 'This course is not available for enrolment yet.' };
+  }
+
+  // Duplicate-charge guard (14 Dec 2026): a student with a current
+  // enrolment must never be charged again for the same course. This
+  // runs before discount validation and any payment row is created,
+  // and fails closed if the enrolment lookup itself fails.
+  try {
+    if (await hasCurrentEnrolment(supabase, user.id, courseId)) {
+      return {
+        error: 'You are already enrolled in this course.',
+        alreadyEnrolled: true,
+        courseId,
+      };
+    }
+  } catch (err) {
+    console.error('Enrolment check failed at checkout:', err);
+    return {
+      error: 'Could not verify your enrolment status. Please try again.',
+    };
   }
 
   // Resolve the price FIRST, fail closed (Batch 2): no 50000 fallback,
