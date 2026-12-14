@@ -145,6 +145,7 @@ export function VideoPlayer({
   const playSegmentStartRef = useRef<number | null>(null);
   const isPlayingRef = useRef<boolean>(false);
   const scrubbingRef = useRef(false);
+  const scrubTimeRef = useRef<number | null>(null);
   const pendingPlayRef = useRef(false);
   // Hydrogen debug: guard resume position + rapid toggles.
   const hasStartedRef = useRef(false);
@@ -341,7 +342,18 @@ export function VideoPlayer({
           playSegmentStartRef.current = Date.now();
         }
       } else {
-        setPlaying(false);
+        // Buffering (3) keeps the previous play/pause icon: flipping to
+        // Play mid-buffer invites a tap that pauses a playing video.
+        if (state !== 3) setPlaying(false);
+        // Sync optimistic toggle state on a real pause/end, unless it
+        // is the lagging echo of a toggle we just sent (<1s), which
+        // would undo the student's tap.
+        if (
+          (state === 2 || state === 0) &&
+          Date.now() - lastToggleAtRef.current > 1000
+        ) {
+          desiredPlayingRef.current = false;
+        }
         if (isPlayingRef.current) {
           isPlayingRef.current = false;
           flushWatchAccumulator();
@@ -360,7 +372,10 @@ export function VideoPlayer({
 
     const handleMessage = (event: MessageEvent) => {
       if (!(YOUTUBE_PLAYER_ORIGINS as readonly string[]).includes(event.origin)) return;
-      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
+      // Fail closed: only OUR iframe may drive player state. If the ref
+      // is gone (unmounting), ignore messages rather than accepting any
+      // window that happens to share a YouTube origin.
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
 
       let payload: unknown = event.data;
       if (typeof payload === 'string') {
@@ -609,12 +624,16 @@ export function VideoPlayer({
   );
 
   const commitScrub = useCallback(() => {
-    // pointerup + blur can both fire for one scrub; commit once.
-    if (!scrubbingRef.current && scrubTime === null) return;
-    if (scrubTime !== null) seekTo(scrubTime);
+    // pointerup + touchend + blur can all fire for one scrub, and the
+    // state closure still holds the old scrubTime after the first
+    // commit — guard on the ref so the seek commits exactly once.
+    if (scrubTimeRef.current === null) return;
+    const target = scrubTimeRef.current;
+    scrubTimeRef.current = null;
     scrubbingRef.current = false;
     setScrubTime(null);
-  }, [scrubTime, seekTo]);
+    seekTo(target);
+  }, [seekTo]);
 
   const changeVolume = useCallback(
     (value: number) => {
@@ -888,6 +907,7 @@ export function VideoPlayer({
             disabled={duration <= 0}
             onChange={(e) => {
               scrubbingRef.current = true;
+              scrubTimeRef.current = Number(e.target.value);
               setScrubTime(Number(e.target.value));
             }}
             onPointerUp={commitScrub}
