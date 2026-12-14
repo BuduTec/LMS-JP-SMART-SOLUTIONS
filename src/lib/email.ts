@@ -15,7 +15,8 @@ export type EmailTemplateName =
   | 'certificate_issued'
   | 'admin_manual_enrolment'
   | 'admin_payment_notification'
-  | 'security_alert';
+  | 'security_alert'
+  | 'contact_message';
 
 export type SendEmailResult =
   | { success: true; id: string | null; deduplicated?: boolean }
@@ -665,4 +666,38 @@ export async function sendAdminPaymentNotificationEmail(
 export async function sendSecurityAlertEmail(params:{title:string;detail:string}, options?:EmailDeliveryOptions):Promise<SendEmailResult>{
   const content=`<h2>Security Alert: ${escapeHtml(params.title)}</h2><p>${escapeHtml(params.detail)}</p><p>Timestamp: ${escapeHtml(formatAdminTimestamp())}</p><p>Review Audit Logs in the Academy admin console. Do not reply with passwords or codes.</p>`;
   return deliverTrackedEmail({template:'security_alert',to:process.env.SECURITY_ALERT_EMAIL||ADMIN_NOTIFICATION_EMAIL,subject:`[Security] ${cleanSubject(params.title)}`,html:getEmailTemplate(content),options});
+}
+
+export async function sendContactMessageEmail(params: {
+  to: string;
+  name: string;
+  email: string;
+  phone?: string | null;
+  courseInterest?: string | null;
+  message: string;
+  messageId: string;
+}): Promise<SendEmailResult> {
+  const rows: Array<[string, string]> = [
+    ['Name', params.name],
+    ['Email', params.email],
+    ['Phone / WhatsApp', params.phone || 'Not provided'],
+    ['Course of interest', params.courseInterest || 'General Inquiry'],
+  ];
+  const content = `
+    <h2>New Academy Contact Message</h2>
+    ${rows.map(([k, v]) => `<p><strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</p>`).join('')}
+    <p><strong>Message:</strong></p>
+    <p>${escapeHtml(params.message).replace(/\n/g, '<br>')}</p>
+    <p style="color:#607086;font-size:12px;">Reply directly to this email to reach the sender. Reference: ${escapeHtml(params.messageId)}</p>
+  `;
+  return deliverTrackedEmail({
+    template: 'contact_message',
+    to: params.to,
+    subject: `Academy contact: ${cleanSubject(params.courseInterest || 'General Inquiry')} - ${cleanSubject(params.name)}`,
+    html: getEmailTemplate(content),
+    options: {
+      replyTo: params.email,
+      eventKey: `contact:${params.messageId}:${params.to}`,
+    },
+  });
 }

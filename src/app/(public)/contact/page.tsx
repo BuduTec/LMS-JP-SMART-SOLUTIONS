@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Phone, Mail, MapPin, Send, ArrowUpRight } from 'lucide-react';
 import { SITE_CONFIG } from '@/lib/constants';
 import toast from 'react-hot-toast';
+import { submitContactMessage } from '@/actions/contact';
 
 export default function ContactPage() {
   const [submitting, setSubmitting] = useState(false);
@@ -12,10 +13,19 @@ export default function ContactPage() {
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setSubmitting(true);
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    setSubmitting(false);
-    setSubmitted(true);
-    toast.success('Your message has been received! Our team will reply shortly.');
+    try {
+      const result = await submitContactMessage(new FormData(e.currentTarget));
+      if ('error' in result && result.error) {
+        toast.error(result.error);
+        return;
+      }
+      setSubmitted(true);
+      toast.success('Your message has been received! Our team will reply shortly.');
+    } catch {
+      toast.error('Your message could not be sent. Please use WhatsApp or email info@jpsmartsolutions.com.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -86,11 +96,13 @@ export default function ContactPage() {
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4">
+                  <input type="text" name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
                       <label className="text-xs font-semibold text-jpdark">Your Name</label>
                       <input
                         required
+                        name="name"
                         type="text"
                         placeholder="e.g. Engr. Chukwuemeka O."
                         className="w-full h-11 px-3.5 rounded-xl border border-[#D5E1ED] text-sm focus:outline-none focus:ring-2 focus:ring-jpblue"
@@ -100,6 +112,7 @@ export default function ContactPage() {
                       <label className="text-xs font-semibold text-jpdark">Email Address</label>
                       <input
                         required
+                        name="email"
                         type="email"
                         placeholder="you@company.com"
                         className="w-full h-11 px-3.5 rounded-xl border border-[#D5E1ED] text-sm focus:outline-none focus:ring-2 focus:ring-jpblue"
@@ -111,6 +124,7 @@ export default function ContactPage() {
                     <div className="space-y-1.5">
                       <label className="text-xs font-semibold text-jpdark">Phone / WhatsApp</label>
                       <input
+                        name="phone"
                         type="tel"
                         placeholder="+234..."
                         className="w-full h-11 px-3.5 rounded-xl border border-[#D5E1ED] text-sm focus:outline-none focus:ring-2 focus:ring-jpblue"
@@ -118,7 +132,7 @@ export default function ContactPage() {
                     </div>
                     <div className="space-y-1.5">
                       <label className="text-xs font-semibold text-jpdark">Course of Interest</label>
-                      <select className="w-full h-11 px-3.5 rounded-xl border border-[#D5E1ED] text-sm focus:outline-none focus:ring-2 focus:ring-jpblue bg-white">
+                      <select name="courseInterest" className="w-full h-11 px-3.5 rounded-xl border border-[#D5E1ED] text-sm focus:outline-none focus:ring-2 focus:ring-jpblue bg-white">
                         <option>General Inquiry</option>
                         <option>ETAP Software & SLD Modelling</option>
                         <option>Power System Analysis</option>
@@ -133,6 +147,7 @@ export default function ContactPage() {
                     <label className="text-xs font-semibold text-jpdark">Your Message</label>
                     <textarea
                       required
+                      name="message"
                       rows={5}
                       placeholder="Please let us know how we can assist you..."
                       className="w-full p-3.5 rounded-xl border border-[#D5E1ED] text-sm focus:outline-none focus:ring-2 focus:ring-jpblue"

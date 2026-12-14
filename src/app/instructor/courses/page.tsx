@@ -2,6 +2,7 @@ import React from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { Edit } from 'lucide-react';
+import { canManageAllCourses } from '@/lib/instructor-scope';
 import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
 const PAGE_SIZE = 25;
@@ -22,7 +23,8 @@ export default async function InstructorCoursesPage({ searchParams }: Instructor
 
   if (!user) return null;
 
-  const { data: courses, count } = await supabase
+  const allCourses = await canManageAllCourses(user.id);
+  let coursesQuery = supabase
     .from('courses')
     .select(
       `
@@ -32,7 +34,9 @@ export default async function InstructorCoursesPage({ searchParams }: Instructor
     `,
       { count: 'exact' }
     )
-    .eq('instructor_id', user.id)
+;
+  if (!allCourses) coursesQuery = coursesQuery.eq('instructor_id', user.id);
+  const { data: courses, count } = await coursesQuery
     .order('sort_order', { ascending: true })
     .order('id', { ascending: true })
     .range(from, from + PAGE_SIZE - 1);
@@ -49,8 +53,8 @@ export default async function InstructorCoursesPage({ searchParams }: Instructor
         </p>
       </div>
 
-      <div className="card-jp overflow-hidden border border-slate-200 bg-white">
-        <table className="w-full text-left text-xs">
+      <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
+        <table className="w-full min-w-[640px] text-left text-xs">
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
             <tr>
               <th className="p-4 pl-5">Course Title</th>

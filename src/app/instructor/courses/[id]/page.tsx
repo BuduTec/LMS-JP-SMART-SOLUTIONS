@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { Course, Module } from '@/types';
+import { canManageAllCourses } from '@/lib/instructor-scope';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { ArrowLeft, Video, FileText } from 'lucide-react';
 
@@ -20,7 +21,8 @@ export default async function InstructorEditCoursePage({ params }: InstructorEdi
   } = await supabase.auth.getUser();
   if (!user) notFound();
 
-  const { data: courseData } = await supabase
+  const allCourses = await canManageAllCourses(user.id);
+  let courseQuery = supabase
     .from('courses')
     .select(`
       *,
@@ -37,9 +39,9 @@ export default async function InstructorEditCoursePage({ params }: InstructorEdi
         )
       )
     `)
-    .eq('id', id)
-    .eq('instructor_id', user.id)
-    .maybeSingle();
+    .eq('id', id);
+  if (!allCourses) courseQuery = courseQuery.eq('instructor_id', user.id);
+  const { data: courseData } = await courseQuery.maybeSingle();
 
   if (!courseData) notFound();
 
