@@ -462,10 +462,16 @@ export function VideoPlayer({
 
     window.addEventListener('message', handleMessage);
 
+    let handshakeAttempts = 0;
     const handshakeRetry = setInterval(() => {
-      if (!handshakeReceivedRef.current) {
-        sendListeningHandshake();
+      if (handshakeReceivedRef.current) return;
+      handshakeAttempts += 1;
+      if (handshakeAttempts > 20) {
+        clearInterval(handshakeRetry);
+        setError('Video player did not respond. Please reload the lesson.');
+        return;
       }
+      sendListeningHandshake();
     }, 1000);
 
     const progressTimer = setInterval(() => {
@@ -505,6 +511,8 @@ export function VideoPlayer({
       const currentFs =
         doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
       setIsFullscreen(Boolean(wrapperRef.current && currentFs === wrapperRef.current));
+      setSpeedMenuOpen(false);
+      setQualityMenuOpen(false);
     };
     handleFullscreenChange();
     document.addEventListener('fullscreenchange', handleFullscreenChange);
@@ -607,6 +615,7 @@ export function VideoPlayer({
 
   const seekTo = useCallback(
     (seconds: number) => {
+      if (!ready) return;
       const target = Math.max(0, duration > 0 ? Math.min(seconds, duration) : seconds);
       hasStartedRef.current = true;
       command('seekTo', [target, true]);
@@ -615,7 +624,7 @@ export function VideoPlayer({
       setEnded(false);
       void sendProgress(false);
     },
-    [command, duration, sendProgress]
+    [command, duration, ready, sendProgress]
   );
 
   const skip = useCallback(
@@ -852,11 +861,11 @@ export function VideoPlayer({
         )}
 
         {/* Big centre play button while paused (our button, above shield) */}
-        {!playing && !ended && !buffering && (
+        {!playing && !ended && (
           <button
             type="button"
             onClick={togglePlay}
-            aria-label="Play lesson"
+            aria-label={!ready || buffering ? 'Loading lesson' : 'Play lesson'}
             data-testid="custom-play-btn"
             className="absolute left-1/2 top-1/2 z-30 inline-flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/70 text-white backdrop-blur-sm transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
