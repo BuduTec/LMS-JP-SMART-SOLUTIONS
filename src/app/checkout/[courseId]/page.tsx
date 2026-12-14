@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import toast from 'react-hot-toast';
@@ -71,6 +71,11 @@ export default function CheckoutPage() {
   const [alreadyEnrolled, setAlreadyEnrolled] = useState(false);
   const [checkingEnrolment, setCheckingEnrolment] = useState(true);
   const [enrolmentCheckError, setEnrolmentCheckError] = useState<string | null>(null);
+  // Monotonic id for discount validations: rapid currency toggles or
+  // Apply taps can resolve out of order, and a stale result must never
+  // overwrite the discount for the currency now selected (nor clear
+  // the validating flag while a newer validation is still running).
+  const discountValidationSeq = useRef(0);
 
   // Prices the course actually has, from course_prices with the legacy
   // single price as fallback. The student can only pick a currency the
@@ -96,7 +101,11 @@ export default function CheckoutPage() {
     const codeToRevalidate = appliedDiscount?.code || discountCode.trim();
     setCurrency(next);
     setAppliedDiscount(null);
-    if (!codeToRevalidate) return;
+    const seq = ++discountValidationSeq.current;
+    if (!codeToRevalidate) {
+      setValidatingDiscount(false);
+      return;
+    }
     setValidatingDiscount(true);
     try {
       const result = await validateDiscountCodeAction(
@@ -104,6 +113,7 @@ export default function CheckoutPage() {
         courseId,
         next
       );
+      if (seq !== discountValidationSeq.current) return;
       if (result.error) {
         toast.error(result.error);
       } else if (result.discountCode) {
@@ -113,9 +123,13 @@ export default function CheckoutPage() {
         );
       }
     } catch {
-      toast.error('Failed to validate discount code');
+      if (seq === discountValidationSeq.current) {
+        toast.error('Failed to validate discount code');
+      }
     } finally {
-      setValidatingDiscount(false);
+      if (seq === discountValidationSeq.current) {
+        setValidatingDiscount(false);
+      }
     }
   };
 
@@ -184,22 +198,29 @@ export default function CheckoutPage() {
       return;
     }
 
+    const seq = ++discountValidationSeq.current;
+    const currencyAtStart = currency;
     setValidatingDiscount(true);
     try {
-      const result = await validateDiscountCodeAction(codeToValidate, courseId, currency);
+      const result = await validateDiscountCodeAction(codeToValidate, courseId, currencyAtStart);
+      if (seq !== discountValidationSeq.current) return;
       if (result.error) {
         toast.error(result.error);
         setAppliedDiscount(null);
       } else if (result.discountCode) {
         setAppliedDiscount(result.discountCode);
         toast.success(
-          `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || 'NGN')}`
+          `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || currencyAtStart)}`
         );
       }
     } catch (err) {
-      toast.error('Failed to validate discount code');
+      if (seq === discountValidationSeq.current) {
+        toast.error('Failed to validate discount code');
+      }
     } finally {
-      setValidatingDiscount(false);
+      if (seq === discountValidationSeq.current) {
+        setValidatingDiscount(false);
+      }
     }
   };
 
@@ -471,7 +492,10 @@ export default function CheckoutPage() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={validatingDiscount || initiating}
                       onClick={() => {
+                        discountValidationSeq.current++;
+                        setValidatingDiscount(false);
                         setAppliedDiscount(null);
                         setDiscountCode('');
                       }}
@@ -487,12 +511,12 @@ export default function CheckoutPage() {
                       onChange={(e) =>
                         setDiscountCode(e.target.value.toUpperCase())
                       }
-                      disabled={validatingDiscount}
+                      disabled={validatingDiscount || initiating}
                     />
                     <Button
                       variant="outline"
                       onClick={() => handleApplyDiscount()}
-                      disabled={validatingDiscount || !discountCode.trim()}
+                      disabled={validatingDiscount || initiating || !discountCode.trim()}
                     >
                       {validatingDiscount ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -525,6 +549,7 @@ export default function CheckoutPage() {
                           <button
                             key={c}
                             type="button"
+                            disabled={validatingDiscount || initiating}
                             onClick={() => handleCurrencyChange(c)}
                             className={`rounded-lg border px-3 py-2.5 text-sm font-semibold transition-colors ${
                               currency === c
