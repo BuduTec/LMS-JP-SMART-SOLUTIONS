@@ -40,11 +40,22 @@ export async function checkEligibility(studentId: string, courseId: string) {
 
   // 1. Check all published lessons are completed.
   // lesson_progress has NO id column (PK is (student_id, lesson_id)).
-  const { data: allLessons, error: lessonsError } = await supabase
+  const { data: allLessonsRaw, error: lessonsError } = await supabase
     .from('lessons')
+    .select('id, module_id')
+    .eq('course_id', courseId)
+    .eq('is_published', true);
+  // Lessons in unpublished modules cannot be completed, so they must
+  // not count toward the certificate requirement.
+  const { data: publishedModules, error: modulesError } = await supabase
+    .from('modules')
     .select('id')
     .eq('course_id', courseId)
     .eq('is_published', true);
+  const publishedModuleIds = new Set((publishedModules || []).map((m) => m.id));
+  const allLessons = (allLessonsRaw || []).filter((l) =>
+    publishedModuleIds.has(l.module_id)
+  );
 
   const { data: completedProgress, error: progressError } = await supabase
     .from('lesson_progress')
@@ -53,7 +64,7 @@ export async function checkEligibility(studentId: string, courseId: string) {
     .eq('course_id', courseId)
     .eq('completed', true);
 
-  if (lessonsError || progressError) {
+  if (lessonsError || modulesError || progressError) {
     return { eligible: false, reason: 'Could not verify certificate eligibility.' };
   }
 

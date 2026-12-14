@@ -92,6 +92,15 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
 
   const lesson = lessonData as unknown as Lesson;
 
+  // Unpublished lesson or unpublished module: not visible to students
+  // (enrolled RLS alone would still return the row).
+  const { data: lessonModule } = await supabase
+    .from('modules')
+    .select('is_published')
+    .eq('id', lesson.module_id)
+    .maybeSingle();
+  if (!lesson.is_published || !lessonModule?.is_published) notFound();
+
   // Fetch all lessons in course to find prev and next
   const { data: allLessonsData } = await supabase
     .from('lessons')
@@ -100,7 +109,16 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
     .eq('is_published', true)
     .order('sort_order', { ascending: true });
 
-  const allLessons = allLessonsData || [];
+  // Prev/next only through published modules.
+  const { data: publishedModules } = await supabase
+    .from('modules')
+    .select('id')
+    .eq('course_id', resolvedCourseId)
+    .eq('is_published', true);
+  const publishedModuleIds = new Set((publishedModules || []).map((m) => m.id));
+  const allLessons = (allLessonsData || []).filter((l) =>
+    publishedModuleIds.has(l.module_id)
+  );
   const currentIndex = allLessons.findIndex((l) => l.id === lessonId);
   const prevLesson = currentIndex > 0 ? allLessons[currentIndex - 1] : null;
   const nextLesson =
@@ -109,7 +127,7 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
   // Check if current lesson is completed
   const { data: progress } = await supabase
     .from('lesson_progress')
-    .select('completed, last_position_seconds')
+    .select('completed, last_position_seconds, coverage_percent')
     .eq('student_id', user.id)
     .eq('lesson_id', lessonId)
     .maybeSingle();
@@ -158,8 +176,11 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
           <div className="relative w-full bg-slate-950">
             {/* YouTube lesson video (Unlisted) with watermark + custom controls. VideoPlayer manages its own aspect ratio and control bar; do not wrap it in aspect-video/overflow-hidden or the controls get clipped. */}
             <VideoPlayer
+              key={lesson.id}
               lessonId={lesson.id}
               initialPosition={initialPosition}
+              initialCoveragePercent={Number(progress?.coverage_percent ?? 0)}
+              initialCompleted={isCompleted}
               watermarkText={maskedEmail}
             />
           </div>
@@ -240,12 +261,20 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
             </p>
           </div>
 
-          <LessonCompleteButton
-            key={lesson.id}
-            lessonId={lesson.id}
-            courseId={resolvedCourseId}
-            initialCompleted={isCompleted}
-          />
+          {lesson.type === 'video' ? (
+            <span className="text-xs font-bold text-jpmuted">
+              {isCompleted
+                ? 'Lesson completed'
+                : 'Completes automatically at 90% watched'}
+            </span>
+          ) : (
+            <LessonCompleteButton
+              key={lesson.id}
+              lessonId={lesson.id}
+              courseId={resolvedCourseId}
+              initialCompleted={isCompleted}
+            />
+          )}
         </div>
       </div>
 

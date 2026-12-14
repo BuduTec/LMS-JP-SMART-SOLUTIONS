@@ -50,10 +50,12 @@ export default async function StudentCourseOverviewPage({
         title,
         description,
         sort_order,
+        is_published,
         lessons(
           id,
           title,
           type,
+          is_published,
           video_duration_seconds,
           sort_order,
           resources:lesson_resources(
@@ -102,9 +104,16 @@ export default async function StudentCourseOverviewPage({
     progressList.filter((p) => p.completed).map((p) => p.lesson_id)
   );
 
-  const modules = ((course.modules || []) as Module[]).sort(
-    (a, b) => a.sort_order - b.sort_order
-  );
+  // Students only see published modules and published lessons; enrolled
+  // RLS returns unpublished rows too, and counting them would make the
+  // progress bar / completion unreachable.
+  const modules = ((course.modules || []) as Module[])
+    .filter((mod) => mod.is_published)
+    .map((mod) => ({
+      ...mod,
+      lessons: ((mod.lessons || []) as Lesson[]).filter((l) => l.is_published),
+    }))
+    .sort((a, b) => a.sort_order - b.sort_order);
 
   let totalLessons = 0;
   let firstIncompleteLessonId: string | null = null;
@@ -125,8 +134,21 @@ export default async function StudentCourseOverviewPage({
     });
   });
 
+  // Partial credit: bar moves while watching (average per-lesson coverage).
+  const coverageByLesson = new Map(
+    progressList.map((pr: any) => [
+      pr.lesson_id,
+      pr.completed ? 100 : Math.min(100, Number(pr.coverage_percent ?? 0)),
+    ])
+  );
+  let coverageSum = 0;
+  modules.forEach((mod) =>
+    ((mod.lessons || []) as Lesson[]).forEach((l) => {
+      coverageSum += coverageByLesson.get(l.id) ?? 0;
+    })
+  );
   const percentComplete =
-    totalLessons > 0 ? Math.round((completedLessonIds.size / totalLessons) * 100) : 0;
+    totalLessons > 0 ? Math.round(coverageSum / totalLessons) : 0;
 
   // Fallback to first lesson if all complete
   const targetLessonId =

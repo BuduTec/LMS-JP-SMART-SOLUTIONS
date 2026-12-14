@@ -38,10 +38,18 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
     return { error: 'Your account is currently disabled.' };
   }
 
-  const isStaff =
-    profile?.role === 'admin' ||
-    profile?.role === 'super_admin' ||
-    profile?.role === 'instructor';
+  // Instructor scope: only the course's own instructor is staff here;
+  // any other instructor must be enrolled like a student.
+  let isStaff =
+    profile?.role === 'admin' || profile?.role === 'super_admin';
+  if (!isStaff && profile?.role === 'instructor') {
+    const { data: course } = await supabase
+      .from('courses')
+      .select('instructor_id')
+      .eq('id', courseId)
+      .maybeSingle();
+    isStaff = course?.instructor_id === user.id;
+  }
   if (!isStaff) {
     const { data: enrolment } = await supabase
       .from('enrolments')
@@ -67,28 +75,23 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
     return { error: 'Lesson not found' };
   }
 
-  // Upsert progress
-  const { error } = await supabase.from('lesson_progress').upsert(
-    {
-      student_id: user.id,
-      lesson_id: lessonId,
-      course_id: courseId,
-      completed: true,
-      completed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'student_id,lesson_id' }
-  );
-
+  // Video lessons complete only by watched coverage (90%) — never by click.
+  const { data: rpcResult, error } = await supabase.rpc('complete_non_video_lesson', {
+    p_lesson_id: lessonId,
+  });
   if (error) {
-    console.error('markLessonComplete progress upsert failed', error);
-    return { error: 'Could not mark this lesson complete. Please try again.' };
+    console.error('complete_non_video_lesson failed', error);
+    return { error: 'Video lessons complete automatically once you have watched 90%.' };
   }
 
-  // Staff preview progress must never mint a completion record or a
-  // genuine certificate — completion/certificates are for enrolled
-  // students only.
-  if (isStaff) {
+  // Staff preview (not enrolled) mints nothing in the RPC and must
+  // never mint a completion record or certificate here either. Staff
+  // who are also enrolled proceed as students.
+  const rpcSkipped =
+    rpcResult !== null &&
+    typeof rpcResult === 'object' &&
+    (rpcResult as Record<string, unknown>).skipped === true;
+  if (isStaff && rpcSkipped) {
     revalidatePath(`/student/courses/${courseId}`);
     revalidatePath(`/student/courses/${courseId}/lessons/${lessonId}`);
     return { success: true, certificateIssued: false };
@@ -96,11 +99,20 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
 
   // Check if all published course lessons are now completed (intersecting
   // lesson_id against published lessons so unpublished progress never counts).
-  const { data: allLessons, error: allLessonsError } = await supabase
+  const { data: allLessonsRaw, error: allLessonsError } = await supabase
     .from('lessons')
+    .select('id, module_id')
+    .eq('course_id', courseId)
+    .eq('is_published', true);
+  const { data: publishedModules, error: modulesError } = await supabase
+    .from('modules')
     .select('id')
     .eq('course_id', courseId)
     .eq('is_published', true);
+  const publishedModuleIds = new Set((publishedModules || []).map((m) => m.id));
+  const allLessons = (allLessonsRaw || []).filter((l) =>
+    publishedModuleIds.has(l.module_id)
+  );
 
   const { data: completedProgress, error: completedError } = await supabase
     .from('lesson_progress')
@@ -109,7 +121,7 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
     .eq('course_id', courseId)
     .eq('completed', true);
 
-  if (allLessonsError || completedError) {
+  if (allLessonsError || modulesError || completedError) {
     // Surface the failure so the button stays retryable instead of
     // locking to "completed" with no completion record behind it.
     console.error('markLessonComplete completion check failed', allLessonsError || completedError);

@@ -44,6 +44,8 @@ import { isValidYouTubeVideoId } from '@/lib/youtube';
 interface VideoPlayerProps {
   lessonId: string;
   initialPosition?: number;
+  initialCoveragePercent?: number;
+  initialCompleted?: boolean;
   watermarkText?: string;
   courseId?: string;
 }
@@ -64,7 +66,7 @@ const YOUTUBE_PLAYER_ORIGINS = [
   YOUTUBE_EMBED_ORIGIN,
   'https://www.youtube.com',
 ] as const;
-const PROGRESS_INTERVAL_MS = 15_000;
+const PROGRESS_INTERVAL_MS = 10_000;
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // Video quality: YouTube deprecated setPlaybackQuality /
 // getAvailableQualityLevels in Oct 2019 and states calls are no-ops;
@@ -107,6 +109,8 @@ function formatTime(seconds: number): string {
 export function VideoPlayer({
   lessonId,
   initialPosition = 0,
+  initialCoveragePercent = 0,
+  initialCompleted = false,
   watermarkText = 'JP SMART SOLUTIONS',
   courseId,
 }: VideoPlayerProps) {
@@ -134,6 +138,8 @@ export function VideoPlayer({
   const [quality, setQuality] = useState<QualityValue>('auto');
   const qualityRef = useRef<QualityValue>('auto');
   const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const [coveragePercent, setCoveragePercent] = useState(initialCoveragePercent);
+  const [lessonCompleted, setLessonCompleted] = useState(initialCompleted);
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -151,6 +157,16 @@ export function VideoPlayer({
   const hasStartedRef = useRef(false);
   const lastToggleAtRef = useRef(0);
   const desiredPlayingRef = useRef<boolean | null>(null);
+  const segmentStartRef = useRef<number | null>(null);
+  const rateRef = useRef(1);
+  const durationRef = useRef(0);
+  // Serializes progress beats so interval/pause/seek flushes cannot
+  // arrive out of order or duplicate the same segment.
+  const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastSentKeyRef = useRef<string>('');
+  const lastSentAtRef = useRef(0);
+  const currentLessonRef = useRef(lessonId);
+  currentLessonRef.current = lessonId;
 
   useEffect(() => {
     try {
@@ -173,37 +189,68 @@ export function VideoPlayer({
   const sendProgress = useCallback(
     async (keepalive = false) => {
       flushWatchAccumulator();
-      const pos = Math.max(0, Math.round(currentPositionRef.current));
-      const watch = Math.max(0, Math.round(watchSecondsRef.current));
-
+      const pos = Math.max(0, currentPositionRef.current);
+      const segStart = segmentStartRef.current;
+      const segEnd = pos;
+      // Capture + advance synchronously so seeks/rate changes after this
+      // call can never stretch the segment being sent.
+      segmentStartRef.current = isPlayingRef.current ? segEnd : null;
+      const hasSegment = segStart !== null && segEnd > segStart;
+      if (!hasSegment && Math.round(pos) === lastSavedPositionRef.current) return;
+      // Duplicate flush guard: pause + pagehide + unmount can all fire
+      // for the same segment/position; send it once.
+      const dedupeKey = `${lessonId}:${hasSegment ? segStart : ''}:${hasSegment ? segEnd : ''}:${Math.round(pos)}`;
       if (
-        pos === lastSavedPositionRef.current &&
-        watch <= lastSavedWatchRef.current
-      ) {
-        return;
-      }
-
-      try {
-        const res = await fetch('/api/video/progress', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          keepalive,
-          body: JSON.stringify({
-            lessonId,
-            courseId,
-            positionSeconds: pos,
-            durationSeconds: watch,
-          }),
-        });
-        // Only mark saved on success, so a failed send retries on the
-        // next interval/state change instead of being deduped away.
-        if (res.ok) {
-          lastSavedPositionRef.current = pos;
-          lastSavedWatchRef.current = watch;
+        dedupeKey === lastSentKeyRef.current &&
+        Date.now() - lastSentAtRef.current < 3000
+      ) return;
+      lastSentKeyRef.current = dedupeKey;
+      lastSentAtRef.current = Date.now();
+      const payload = {
+        lessonId,
+        courseId,
+        positionSeconds: pos,
+        durationSeconds: Math.round(watchSecondsRef.current),
+        segmentStart: hasSegment ? segStart : null,
+        segmentEnd: hasSegment ? segEnd : null,
+        rate: rateRef.current,
+        videoDurationSeconds: durationRef.current,
+      };
+      const doSend = async () => {
+        try {
+          const res = await fetch('/api/video/progress', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            keepalive,
+            body: JSON.stringify(payload),
+          });
+          if (res.ok) {
+            lastSavedPositionRef.current = Math.round(pos);
+            const data = await res.json().catch(() => null);
+            // Ignore a late response from the previous lesson.
+            if (payload.lessonId === currentLessonRef.current) {
+              if (data && typeof data.coveragePercent === 'number') {
+                setCoveragePercent((prev) => Math.max(prev, data.coveragePercent));
+              }
+              if (data?.completed === true) setLessonCompleted(true);
+            }
+          } else {
+            lastSentKeyRef.current = '';
+            if (hasSegment && segmentStartRef.current === segEnd) {
+              segmentStartRef.current = segStart; // retry segment next beat
+            }
+          }
+        } catch {
+          lastSentKeyRef.current = '';
+          if (hasSegment && segmentStartRef.current === segEnd) {
+            segmentStartRef.current = segStart;
+          }
         }
-      } catch {
-        // Non-blocking telemetry: retry on next interval/state change.
-      }
+      };
+      // Always queue (keepalive is on the fetch itself) so an unload
+      // flush can never overtake an in-flight beat and lose coverage.
+      sendQueueRef.current = sendQueueRef.current.then(doSend, doSend);
+      await sendQueueRef.current;
     },
     [courseId, flushWatchAccumulator, lessonId]
   );
@@ -217,7 +264,19 @@ export function VideoPlayer({
     watchSecondsRef.current = 0;
     lastSavedWatchRef.current = 0;
     playSegmentStartRef.current = null;
+    segmentStartRef.current = null;
     isPlayingRef.current = false;
+    // Cross-video reset: never carry coverage/completion/duration/rate
+    // or a half-open segment from the previous lesson into this one.
+    durationRef.current = 0;
+    rateRef.current = 1;
+    hasStartedRef.current = false;
+    desiredPlayingRef.current = null;
+    pendingPlayRef.current = false;
+    lastSentKeyRef.current = '';
+    setCoveragePercent(initialCoveragePercent);
+    setLessonCompleted(initialCompleted);
+    setRate(1);
     setReady(false);
     setPlaying(false);
     setBuffering(false);
@@ -290,7 +349,7 @@ export function VideoPlayer({
     return () => {
       isMounted = false;
     };
-  }, [initialPosition, lessonId]);
+  }, [initialPosition, initialCoveragePercent, initialCompleted, lessonId]);
 
   const sendListeningHandshake = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
@@ -340,6 +399,9 @@ export function VideoPlayer({
         if (!isPlayingRef.current) {
           isPlayingRef.current = true;
           playSegmentStartRef.current = Date.now();
+          if (segmentStartRef.current === null) {
+            segmentStartRef.current = currentPositionRef.current;
+          }
         }
       } else {
         // Buffering (3) keeps the previous play/pause icon: flipping to
@@ -415,7 +477,11 @@ export function VideoPlayer({
       }
 
       if (msg.event === 'onPlaybackRateChange' && typeof msg.info === 'number') {
-        if (PLAYBACK_RATES.includes(msg.info)) setRate(msg.info);
+        if (PLAYBACK_RATES.includes(msg.info)) {
+          if (msg.info !== rateRef.current) void sendProgress(false);
+          rateRef.current = msg.info;
+          setRate(msg.info);
+        }
         return;
       }
 
@@ -443,6 +509,7 @@ export function VideoPlayer({
           info.duration > 0
         ) {
           setDuration(info.duration);
+          durationRef.current = info.duration;
         }
         if (typeof info.volume === 'number' && Number.isFinite(info.volume)) {
           setVolume(Math.min(100, Math.max(0, Math.round(info.volume))));
@@ -452,6 +519,7 @@ export function VideoPlayer({
           typeof info.playbackRate === 'number' &&
           PLAYBACK_RATES.includes(info.playbackRate)
         ) {
+          rateRef.current = info.playbackRate;
           setRate(info.playbackRate);
         }
         if (typeof info.playerState === 'number') {
@@ -487,10 +555,17 @@ export function VideoPlayer({
       void sendProgress(true);
     };
     window.addEventListener('pagehide', handlePageHide);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden' && isPlayingRef.current) {
+        command('pauseVideo'); // no muted background-tab farming
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       window.removeEventListener('message', handleMessage);
       window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibility);
       clearInterval(handshakeRetry);
       clearInterval(progressTimer);
       if (isPlayingRef.current) {
@@ -618,11 +693,12 @@ export function VideoPlayer({
       if (!ready) return;
       const target = Math.max(0, duration > 0 ? Math.min(seconds, duration) : seconds);
       hasStartedRef.current = true;
+      void sendProgress(false); // close watched segment at pre-seek position
       command('seekTo', [target, true]);
       currentPositionRef.current = target;
+      segmentStartRef.current = isPlayingRef.current ? target : null;
       setCurrentTime(target);
       setEnded(false);
-      void sendProgress(false);
     },
     [command, duration, ready, sendProgress]
   );
@@ -668,11 +744,13 @@ export function VideoPlayer({
 
   const changeRate = useCallback(
     (value: number) => {
+      void sendProgress(false); // close segment at old rate
+      rateRef.current = value;
       setRate(value);
       setSpeedMenuOpen(false);
       command('setPlaybackRate', [value]);
     },
-    [command]
+    [command, sendProgress]
   );
 
   const changeQuality = useCallback(
@@ -896,6 +974,10 @@ export function VideoPlayer({
         </div>
       </div>
 
+      <div className="flex items-center justify-between gap-3 bg-slate-950 px-3 py-2 text-xs font-semibold text-white">
+        <span>{lessonCompleted ? 'Lesson completed' : 'Watch 90% to complete'}</span>
+        <span aria-live="polite">{Math.floor(Math.min(100, coveragePercent))}% watched</span>
+      </div>
       {/* External control bar — outside the video, always ours */}
       <div
         data-testid="custom-controls"

@@ -644,6 +644,10 @@ export type Database = {
           completed: boolean
           completed_at: string | null
           course_id: string | null
+          coverage_percent: number
+          coverage_seconds: number
+          last_beat_at: string | null
+          watched_ranges: Json
           created_at: string
           last_position_seconds: number | null
           lesson_id: string
