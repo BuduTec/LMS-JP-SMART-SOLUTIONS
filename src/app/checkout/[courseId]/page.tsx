@@ -86,13 +86,37 @@ export default function CheckoutPage() {
   const compareAtInCurrency = selectedPriceDetail?.compareAtAmount ?? null;
   const saleDiscountPercent = selectedPriceDetail?.discountPercent ?? null;
 
-  // Changing currency voids the discount: it was validated against the
-  // other currency's price. The code stays typed in; the student taps
-  // Apply again in the new currency.
-  const handleCurrencyChange = (next: CourseCurrency) => {
+  // Changing currency re-validates the discount against the new
+  // currency's price (14 Dec bug: switching USD $75 -> NGN silently
+  // voided the discount and charged the full NGN price). The applied
+  // discount is cleared only while re-validating, and Pay is disabled
+  // until the new-currency amount is known.
+  const handleCurrencyChange = async (next: CourseCurrency) => {
     if (next === currency) return;
+    const codeToRevalidate = appliedDiscount?.code || discountCode.trim();
     setCurrency(next);
     setAppliedDiscount(null);
+    if (!codeToRevalidate) return;
+    setValidatingDiscount(true);
+    try {
+      const result = await validateDiscountCodeAction(
+        codeToRevalidate,
+        courseId,
+        next
+      );
+      if (result.error) {
+        toast.error(result.error);
+      } else if (result.discountCode) {
+        setAppliedDiscount(result.discountCode);
+        toast.success(
+          `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || next)}`
+        );
+      }
+    } catch {
+      toast.error('Failed to validate discount code');
+    } finally {
+      setValidatingDiscount(false);
+    }
   };
 
   useEffect(() => {
@@ -187,9 +211,12 @@ export default function CheckoutPage() {
 
     setInitiating(true);
     try {
+      // Send the typed code too, not only the applied one: the server
+      // re-validates it in the charge currency, so a discount can never
+      // be silently dropped by a currency switch or a missed Apply tap.
       const initResult = await initiatePayment(
         courseId,
-        appliedDiscount?.code,
+        appliedDiscount?.code || discountCode.trim() || undefined,
         availableCurrencies.length > 0 ? currency : undefined
       );
 
@@ -262,8 +289,13 @@ export default function CheckoutPage() {
     }
   };
 
-  const finalAmount = appliedDiscount
-    ? appliedDiscount.amount
+  // Never display a discount amount validated in another currency.
+  const activeDiscount =
+    appliedDiscount && appliedDiscount.currency === currency
+      ? appliedDiscount
+      : null;
+  const finalAmount = activeDiscount
+    ? activeDiscount.amount
     : priceInCurrency;
   const originalAmount = priceInCurrency;
   const hasAvailablePrice =
@@ -357,7 +389,7 @@ export default function CheckoutPage() {
                       </span>
                       <span
                         className={
-                          appliedDiscount
+                          activeDiscount
                             ? 'line-through text-muted-foreground'
                             : 'font-semibold'
                         }
@@ -371,22 +403,22 @@ export default function CheckoutPage() {
                     <span className="text-muted-foreground">Course price</span>
                     <span
                       className={
-                        appliedDiscount ? 'line-through text-muted-foreground' : ''
+                        activeDiscount ? 'line-through text-muted-foreground' : ''
                       }
                     >
                       {formatCurrency(originalAmount, currency)}
                     </span>
                   </div>
                 )}
-                {appliedDiscount && (
+                {activeDiscount && (
                   <>
                     <div className="flex justify-between text-sm text-green-600">
-                      <span>Discount ({appliedDiscount.code})</span>
+                      <span>Discount ({activeDiscount.code})</span>
                       <span>
                         -
                         {formatCurrency(
-                          appliedDiscount.discount,
-                          appliedDiscount.currency || 'NGN'
+                          activeDiscount.discount,
+                          activeDiscount.currency || 'NGN'
                         )}
                       </span>
                     </div>
@@ -397,7 +429,7 @@ export default function CheckoutPage() {
                       <span className="font-semibold">
                         {formatCurrency(
                           finalAmount,
-                          appliedDiscount.currency || currency
+                          activeDiscount.currency || currency
                         )}
                       </span>
                     </div>
@@ -408,7 +440,7 @@ export default function CheckoutPage() {
                   <span>
                     {formatCurrency(
                       finalAmount,
-                      appliedDiscount?.currency || currency
+                      activeDiscount?.currency || currency
                     )}
                   </span>
                 </div>
@@ -423,16 +455,16 @@ export default function CheckoutPage() {
                 <CardTitle>Discount Code</CardTitle>
               </CardHeader>
               <CardContent>
-                {appliedDiscount ? (
+                {activeDiscount ? (
                   <div className="flex items-center justify-between p-3 bg-green-50 border border-green-200 rounded-lg">
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="h-5 w-5 text-green-600" />
                       <div>
                         <p className="font-medium text-green-900">
-                          {appliedDiscount.code}
+                          {activeDiscount.code}
                         </p>
                         <p className="text-sm text-green-700">
-                          {appliedDiscount.discountPercentage}% off applied
+                          {activeDiscount.discountPercentage}% off applied
                         </p>
                       </div>
                     </div>
@@ -540,6 +572,7 @@ export default function CheckoutPage() {
                   disabled={
                     processing ||
                     initiating ||
+                    validatingDiscount ||
                     checkingEnrolment ||
                     Boolean(enrolmentCheckError) ||
                     !hasAvailablePrice
@@ -563,7 +596,7 @@ export default function CheckoutPage() {
                       Pay{' '}
                       {formatCurrency(
                         finalAmount,
-                        appliedDiscount?.currency || currency
+                        activeDiscount?.currency || currency
                       )}
                     </>
                   )}
