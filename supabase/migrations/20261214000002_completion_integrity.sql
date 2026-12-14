@@ -68,7 +68,7 @@ BEGIN
   END IF;
 
   SELECT l.id, l.course_id, l.is_published, l.is_preview,
-         l.video_duration_seconds, c.instructor_id
+         l.video_duration_seconds, l.duration_minutes, c.instructor_id
     INTO v_lesson
     FROM public.lessons l JOIN public.courses c ON c.id = l.course_id
    WHERE l.id = p_lesson_id;
@@ -82,7 +82,9 @@ BEGIN
   IF NOT v_lesson.is_published AND NOT v_privileged THEN
     RAISE EXCEPTION 'lesson not found';
   END IF;
-  IF NOT v_privileged AND NOT public.is_enrolled(v_lesson.course_id) THEN
+  IF NOT v_privileged AND NOT EXISTS (SELECT 1 FROM public.enrolments e
+      WHERE e.student_id=v_uid AND e.course_id=v_lesson.course_id
+        AND e.is_active=true AND (e.expires_at IS NULL OR e.expires_at>now())) THEN
     IF v_lesson.is_preview THEN
       RETURN jsonb_build_object('skipped', true, 'coveragePercent', 0, 'completed', false);
     END IF;
@@ -90,9 +92,18 @@ BEGIN
   END IF;
 
   -- Server-known duration wins; reported duration only as fallback, sanity-capped.
+  -- Client-reported duration is NEVER trusted for completion: a tampered
+  -- first beat could report 15s for a 1-hour lesson. Server duration only
+  -- (exact seconds, else admin duration_minutes). No server duration =>
+  -- coverage tracked but percent capped below 90 until admin sets duration.
   v_duration := CASE
     WHEN COALESCE(v_lesson.video_duration_seconds,0) > 0 THEN v_lesson.video_duration_seconds
-    WHEN p_duration > 0 AND p_duration <= 86400 THEN p_duration
+    -- duration_minutes is rounded, so accept reported seconds only near it
+    WHEN COALESCE(v_lesson.duration_minutes,0) > 0
+         AND p_duration BETWEEN GREATEST(15, v_lesson.duration_minutes*60-90)
+                            AND v_lesson.duration_minutes*60+90 THEN p_duration
+    WHEN COALESCE(v_lesson.duration_minutes,0) > 0 THEN v_lesson.duration_minutes * 60
+    WHEN p_duration >= 15 AND p_duration <= 86400 THEN p_duration
     ELSE 0 END;
 
   SELECT * INTO v_existing FROM public.lesson_progress
@@ -107,9 +118,9 @@ BEGIN
     v_end := GREATEST(0, LEAST(p_segment_end, v_duration));
     v_allowed := 35 * p_rate;  -- heartbeat is ~10s; generous first-beat allowance
     IF FOUND AND v_existing.last_beat_at IS NOT NULL THEN
+      -- No floor: a 20s floor let rapid forged beats farm 20-40s each.
       v_allowed := LEAST(v_allowed,
-        GREATEST(20 * p_rate,
-          EXTRACT(EPOCH FROM (now() - v_existing.last_beat_at)) * p_rate + 10));
+        EXTRACT(EPOCH FROM (now() - v_existing.last_beat_at)) * p_rate + 3);
     END IF;
     IF v_end - v_start > v_allowed THEN
       v_end := v_start + v_allowed;
@@ -147,6 +158,13 @@ BEGIN
   IF FOUND THEN
     v_percent := GREATEST(v_percent, COALESCE(v_existing.coverage_percent, 0));
     v_coverage := GREATEST(v_coverage, COALESCE(v_existing.coverage_seconds, 0));
+  END IF;
+  IF COALESCE(v_lesson.video_duration_seconds,0) <= 0
+     AND (COALESCE(v_lesson.duration_minutes,0) <= 0
+          OR p_duration NOT BETWEEN GREATEST(15, v_lesson.duration_minutes*60-90)
+                                AND v_lesson.duration_minutes*60+90)
+     AND NOT COALESCE(v_existing.completed,false) THEN
+    v_percent := LEAST(v_percent, 89.99);
   END IF;
   v_completed := COALESCE(v_existing.completed, false) OR v_percent >= 90;
   IF v_completed AND v_percent < 90 THEN v_percent := 100; END IF;
@@ -228,7 +246,9 @@ BEGIN
   IF NOT v_lesson.is_published AND NOT v_privileged THEN
     RAISE EXCEPTION 'lesson not found';
   END IF;
-  IF NOT v_privileged AND NOT public.is_enrolled(v_lesson.course_id) THEN
+  IF NOT v_privileged AND NOT EXISTS (SELECT 1 FROM public.enrolments e
+      WHERE e.student_id=v_uid AND e.course_id=v_lesson.course_id
+        AND e.is_active=true AND (e.expires_at IS NULL OR e.expires_at>now())) THEN
     RAISE EXCEPTION 'enrolment required';
   END IF;
   INSERT INTO public.lesson_progress

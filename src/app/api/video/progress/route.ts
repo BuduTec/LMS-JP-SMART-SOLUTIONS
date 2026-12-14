@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { notExpiredFilter } from '@/lib/enrolments';
 import { issueCertificate } from '@/lib/certificates';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -124,6 +125,9 @@ export async function POST(request: NextRequest) {
       );
     }
   }
+
+  const rl = await checkRateLimit(`video_progress:${user.id}:${lesson.id}`, 30, 60);
+  if (!rl.allowed) return NextResponse.json({ error: 'Too many progress updates' }, { status: 429 });
 
   // Coverage/completion decided server-side in the RPC: segment validation,
   // range merging, 90% auto-complete. Direct student writes are revoked.
