@@ -1364,10 +1364,21 @@ export async function addCourseSlide(
   if (!(file instanceof File) || file.size === 0) {
     return { error: 'Choose an image file for the new slide.' };
   }
+  // Slides are photos: raster formats only (no SVG/scriptable uploads).
+  if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'].includes(file.type)) {
+    return { error: 'Slide must be a PNG, JPG, WebP, GIF or AVIF image.' };
+  }
+  const supabase = await createClient();
+  const { data: course } = await supabase
+    .from('courses').select('id').eq('id', courseId).maybeSingle();
+  if (!course) return { error: 'Course not found.' };
+  const { count } = await supabase
+    .from('course_images').select('id', { count: 'exact', head: true })
+    .eq('course_id', courseId);
+  if ((count ?? 0) >= 10) return { error: 'A course can have at most 10 extra slides.' };
   const uploaded = await uploadCourseImage(file);
   if ('error' in uploaded) return { error: uploaded.error };
 
-  const supabase = await createClient();
   const { data: last } = await supabase
     .from('course_images')
     .select('sort_order')
@@ -1380,7 +1391,16 @@ export async function addCourseSlide(
     image_url: uploaded.url,
     sort_order: (last?.sort_order ?? 0) + 1,
   });
-  if (error) return { error: error.message || 'Could not add the slide.' };
+  if (error) {
+    const marker = `/storage/v1/object/public/${COURSE_IMAGE_BUCKET}/`;
+    const idx = uploaded.url.indexOf(marker);
+    if (idx >= 0) {
+      const admin = await createAdminClient();
+      await admin.storage.from(COURSE_IMAGE_BUCKET)
+        .remove([decodeURIComponent(uploaded.url.slice(idx + marker.length))]);
+    }
+    return { error: error.message || 'Could not add the slide.' };
+  }
   await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
     { slide_added: true }, { outcome: 'success', actorRole: caller.role });
   revalidateCourseSlides(courseId);
@@ -1407,10 +1427,16 @@ export async function removeCourseSlide(
     .eq('course_id', courseId);
   if (error) return { error: error.message || 'Could not remove the slide.' };
 
-  // Best-effort storage cleanup for files in our own bucket.
+  // Best-effort storage cleanup for files in our own bucket, only when
+  // nothing else references the same URL (cover or another slide).
+  const [{ data: cover }, { count: otherSlides }] = await Promise.all([
+    supabase.from('courses').select('image_url').eq('id', courseId).maybeSingle(),
+    supabase.from('course_images').select('id', { count: 'exact', head: true })
+      .eq('image_url', slide.image_url),
+  ]);
   const marker = `/storage/v1/object/public/${COURSE_IMAGE_BUCKET}/`;
   const markerIndex = slide.image_url.indexOf(marker);
-  if (markerIndex >= 0) {
+  if (markerIndex >= 0 && cover?.image_url !== slide.image_url && (otherSlides ?? 0) === 0) {
     const path = decodeURIComponent(slide.image_url.slice(markerIndex + marker.length));
     const admin = await createAdminClient();
     await admin.storage.from(COURSE_IMAGE_BUCKET).remove([path]);
@@ -1427,6 +1453,7 @@ export async function moveCourseSlide(
   direction: 'up' | 'down'
 ): Promise<FormActionState> {
   const caller = await requireRole(['admin', 'super_admin']);
+  if (direction !== 'up' && direction !== 'down') return { error: 'Invalid direction.' };
   const supabase = await createClient();
   const { data: slides } = await supabase
     .from('course_images')

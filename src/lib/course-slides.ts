@@ -10,7 +10,7 @@ export function courseSlideImages(
   fallback: string
 ): string[] {
   const extra = [...(course.course_images ?? [])]
-    .sort((a, b) => a.sort_order - b.sort_order)
+    .sort((a, b) => a.sort_order - b.sort_order || (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id))
     .map((slide) => slide.image_url)
     .filter(Boolean);
   const cover = course.image_url || (extra.length === 0 ? fallback : null);

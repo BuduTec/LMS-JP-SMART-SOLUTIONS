@@ -67,6 +67,7 @@ export interface Course {
     id: string;
     image_url: string;
     sort_order: number;
+    created_at?: string;
   }[] | null;
   duration_text: string | null;
   difficulty_level: DifficultyLevel | null;

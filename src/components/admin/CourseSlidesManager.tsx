@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useState, useTransition } from 'react';
+import { useActionState, useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   addCourseSlide,
@@ -28,7 +28,7 @@ export function CourseSlidesManager({
 }: {
   courseId: string;
   coverUrl: string | null;
-  slides: { id: string; image_url: string; sort_order: number }[];
+  slides: { id: string; image_url: string; sort_order: number; created_at?: string }[];
 }) {
   const router = useRouter();
   const [addState, addAction, addPending] = useActionState(
@@ -37,7 +37,11 @@ export function CourseSlidesManager({
   );
   const [message, setMessage] = useState<FormActionState>({});
   const [isPending, startTransition] = useTransition();
-  const ordered = [...slides].sort((a, b) => a.sort_order - b.sort_order);
+  const fileRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (addState.success && fileRef.current) fileRef.current.value = '';
+  }, [addState.success]);
+  const ordered = [...slides].sort((a, b) => a.sort_order - b.sort_order || (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id));
 
   const run = (action: () => Promise<FormActionState>) => {
     startTransition(async () => {
@@ -135,6 +139,7 @@ export function CourseSlidesManager({
           <Label htmlFor="slideImage">Add a slide</Label>
           <div className="flex flex-wrap items-center gap-2">
             <Input
+              ref={fileRef}
               id="slideImage"
               name="slideImage"
               type="file"

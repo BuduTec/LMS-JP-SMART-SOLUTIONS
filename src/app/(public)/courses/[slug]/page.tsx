@@ -327,7 +327,7 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
     .select(`
       *,
       course_prices(currency, amount, compare_at_amount),
-      course_images(id, image_url, sort_order),
+      course_images(id, image_url, sort_order, created_at),
       category:categories(id, name, slug),
       instructor:profiles!courses_instructor_id_fkey(id, full_name, bio, avatar_url),
       modules(

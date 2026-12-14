@@ -37,10 +37,24 @@ export function CourseSlideshow({
 
   useEffect(() => {
     if (slides.length < 2) return;
-    const timer = setInterval(() => {
-      setIndex((current) => (current + 1) % slides.length);
-    }, 10_000);
-    return () => clearInterval(timer);
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const start = () => {
+      timer = setInterval(() => {
+        setIndex((current) => (current + 1) % slides.length);
+      }, 10_000);
+    };
+    const onVisibility = () => {
+      if (timer) clearInterval(timer);
+      timer = undefined;
+      if (!document.hidden) start();
+    };
+    if (!document.hidden) start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (timer) clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
     // `index` is a dependency so a manual dot click restarts the timer.
   }, [slides.length, index]);
 
@@ -57,6 +71,7 @@ export function CourseSlideshow({
           fill
           unoptimized
           priority={priority && i === 0}
+          loading={priority && i === 0 ? undefined : 'lazy'}
           referrerPolicy="no-referrer"
           sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
           aria-hidden={i !== active}
@@ -77,8 +92,8 @@ export function CourseSlideshow({
                 event.preventDefault();
                 setIndex(i);
               }}
-              className={`h-2 rounded-full transition-all ${
-                i === active ? 'w-5 bg-jpblue' : 'w-2 bg-jpblue/30 hover:bg-jpblue/60'
+              className={`h-6 min-w-6 px-1 rounded-full transition-all before:block before:h-2 before:rounded-full before:bg-current ${
+                i === active ? 'w-9 text-jpblue' : 'w-6 text-jpblue/30 hover:text-jpblue/60'
               }`}
             />
           ))}
