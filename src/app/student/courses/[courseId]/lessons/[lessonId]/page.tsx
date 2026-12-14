@@ -155,8 +155,8 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
       {/* Lesson Media Viewer */}
       <div className="card-jp overflow-hidden border border-[#D5E1ED] bg-white">
         {lesson.type === 'video' && (
-          <div className="relative aspect-video w-full bg-slate-950 overflow-hidden">
-            {/* YouTube lesson video (Unlisted) with watermark. The player fetches the video ID from /api/video/token. */}
+          <div className="relative w-full bg-slate-950">
+            {/* YouTube lesson video (Unlisted) with watermark + custom controls. VideoPlayer manages its own aspect ratio and control bar; do not wrap it in aspect-video/overflow-hidden or the controls get clipped. */}
             <VideoPlayer
               lessonId={lesson.id}
               initialPosition={initialPosition}
