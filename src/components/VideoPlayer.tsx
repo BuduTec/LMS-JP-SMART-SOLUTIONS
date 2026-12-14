@@ -16,6 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
+import { isValidYouTubeVideoId } from '@/lib/youtube';
 
 // Lesson videos are hosted on YouTube (Unlisted) — decision 9 Dec 2026.
 // The player fetches the video ID and embed URL from /api/video/token,
@@ -52,6 +53,16 @@ interface TokenResponse {
 }
 
 const YOUTUBE_EMBED_ORIGIN = 'https://www.youtube-nocookie.com';
+// The embed is created on youtube-nocookie, but YouTube may serve/redirect
+// the player document from www.youtube.com in some regions/previews. Accept
+// postMessage only from these two exact origins AND only from our iframe
+// (source check below); commands are posted to both exact origins and the
+// browser delivers only to the document whose origin matches, so no '*'
+// targetOrigin is ever used. CSP frame-src mirrors these two hosts.
+const YOUTUBE_PLAYER_ORIGINS = [
+  YOUTUBE_EMBED_ORIGIN,
+  'https://www.youtube.com',
+] as const;
 const PROGRESS_INTERVAL_MS = 15_000;
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
@@ -100,6 +111,7 @@ export function VideoPlayer({
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
   const [captionsOn, setCaptionsOn] = useState(false);
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -188,12 +200,39 @@ export function VideoPlayer({
           throw new Error(data.error || 'Failed to authorize video playback');
         }
 
-        if (!data.embedUrl || typeof data.embedUrl !== 'string') {
+        // Client-side validation (defence in depth with the server check):
+        // never trust an arbitrary embedUrl. The video ID must be a valid
+        // 11-character YouTube ID and the URL must be exactly the
+        // youtube-nocookie embed for that same ID; the embed URL is then
+        // rebuilt canonically so no extra host/path/query can be smuggled in.
+        if (
+          !data.videoId ||
+          typeof data.videoId !== 'string' ||
+          !isValidYouTubeVideoId(data.videoId) ||
+          !data.embedUrl ||
+          typeof data.embedUrl !== 'string'
+        ) {
+          throw new Error('Video is not available for this lesson');
+        }
+        let parsedEmbed: URL;
+        try {
+          parsedEmbed = new URL(data.embedUrl);
+        } catch {
+          throw new Error('Video is not available for this lesson');
+        }
+        if (
+          parsedEmbed.origin !== YOUTUBE_EMBED_ORIGIN ||
+          parsedEmbed.pathname !== `/embed/${data.videoId}`
+        ) {
           throw new Error('Video is not available for this lesson');
         }
 
         if (isMounted) {
-          const url = new URL(data.embedUrl);
+          const url = new URL(
+            `${YOUTUBE_EMBED_ORIGIN}/embed/${data.videoId}`
+          );
+          url.searchParams.set('rel', '0');
+          url.searchParams.set('enablejsapi', '1');
           if (typeof window !== 'undefined') {
             url.searchParams.set('origin', window.location.origin);
           }
@@ -221,10 +260,12 @@ export function VideoPlayer({
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     try {
-      win.postMessage(
-        JSON.stringify({ event: 'listening', id: lessonId, channel: 'widget' }),
-        YOUTUBE_EMBED_ORIGIN
-      );
+      for (const origin of YOUTUBE_PLAYER_ORIGINS) {
+        win.postMessage(
+          JSON.stringify({ event: 'listening', id: lessonId, channel: 'widget' }),
+          origin
+        );
+      }
     } catch {
       // Ignore cross-origin timing errors while iframe is loading.
     }
@@ -236,10 +277,12 @@ export function VideoPlayer({
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     try {
-      win.postMessage(
-        JSON.stringify({ event: 'command', func, args }),
-        YOUTUBE_EMBED_ORIGIN
-      );
+      for (const origin of YOUTUBE_PLAYER_ORIGINS) {
+        win.postMessage(
+          JSON.stringify({ event: 'command', func, args }),
+          origin
+        );
+      }
     } catch {
       // Player not loaded yet; state sync will catch up via infoDelivery.
     }
@@ -275,7 +318,7 @@ export function VideoPlayer({
     if (!embedUrl) return;
 
     const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== YOUTUBE_EMBED_ORIGIN) return;
+      if (!(YOUTUBE_PLAYER_ORIGINS as readonly string[]).includes(event.origin)) return;
       if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
 
       let payload: unknown = event.data;
@@ -521,6 +564,7 @@ export function VideoPlayer({
   const changeRate = useCallback(
     (value: number) => {
       setRate(value);
+      setSpeedMenuOpen(false);
       command('setPlaybackRate', [value]);
     },
     [command]
@@ -534,8 +578,27 @@ export function VideoPlayer({
   }, [captionsOn, command]);
 
   const onWrapperKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Space/key safety: never hijack keys from interactive or editable
+    // elements (buttons activate on Space natively — handling it here too
+    // would double-toggle), never act on modified/repeated keys, and only
+    // handle shortcuts when focus is on the wrapper/shield itself.
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Escape' && speedMenuOpen) {
+      e.stopPropagation();
+      setSpeedMenuOpen(false);
+      return;
+    }
     const target = e.target as HTMLElement;
-    if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'BUTTON') {
+    if (
+      target !== e.currentTarget &&
+      !target.hasAttribute('data-yt-shield')
+    ) {
+      return;
+    }
+    if (
+      target.isContentEditable ||
+      ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A'].includes(target.tagName)
+    ) {
       return;
     }
     if (e.key === ' ' || e.key.toLowerCase() === 'k') {
@@ -556,15 +619,21 @@ export function VideoPlayer({
 
   if (loading) {
     return (
-      <div className="w-full aspect-video bg-slate-950 flex flex-col items-center justify-center text-white space-y-3">
-        <Skeleton className="w-full h-full bg-slate-900" />
+      <div className="flex w-full flex-col bg-slate-950">
+        <div className="aspect-video w-full">
+          <Skeleton className="h-full w-full bg-slate-900" />
+        </div>
+        {/* Reserve the control-bar height so layout does not jump when
+            the player (video + external controls) replaces the skeleton. */}
+        <div aria-hidden="true" className="h-28 shrink-0 sm:h-[84px]" />
       </div>
     );
   }
 
   if (error || !embedUrl) {
     return (
-      <div className="w-full aspect-video bg-slate-950 flex flex-col items-center justify-center text-white p-6 text-center space-y-3">
+      <div className="flex w-full flex-col bg-slate-950">
+        <div className="flex aspect-video w-full flex-col items-center justify-center space-y-3 p-6 text-center text-white">
         <AlertCircle className="h-10 w-10 text-amber-400" />
         <h3 className="text-base font-bold text-white">Video Unavailable</h3>
         <p className="text-xs text-slate-400 max-w-md leading-relaxed">
@@ -578,6 +647,8 @@ export function VideoPlayer({
           <RefreshCw className="h-3.5 w-3.5" />
           <span>Reload Video</span>
         </button>
+        </div>
+        <div aria-hidden="true" className="h-28 shrink-0 sm:h-[84px]" />
       </div>
     );
   }
@@ -608,7 +679,7 @@ export function VideoPlayer({
       tabIndex={0}
       onKeyDown={onWrapperKeyDown}
       aria-label="Lesson video player"
-      className={`flex w-full flex-col bg-black select-none focus:outline-none ${
+      className={`flex w-full flex-col bg-black select-none focus:outline-none [&:fullscreen]:h-full [&:fullscreen]:w-full ${
         pseudoFullscreen
           ? 'fixed inset-0 z-[100] h-full'
           : isFullscreen
@@ -639,6 +710,7 @@ export function VideoPlayer({
         <div
           aria-hidden="true"
           data-testid="yt-shield"
+          data-yt-shield="true"
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -801,21 +873,43 @@ export function VideoPlayer({
             <Captions className="h-5 w-5" />
           </button>
 
-          <label className="sr-only" htmlFor="playback-rate">
-            Playback speed
-          </label>
-          <select
-            id="playback-rate"
-            value={rate}
-            onChange={(e) => changeRate(Number(e.target.value))}
-            className="h-10 shrink-0 cursor-pointer rounded-lg bg-white/10 px-2 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white [&>option]:text-black"
-          >
-            {PLAYBACK_RATES.map((r) => (
-              <option key={r} value={r}>
-                {r}×
-              </option>
-            ))}
-          </select>
+          {/* Custom speed menu rendered inside the wrapper: a native
+              <select> popup is unreliable/exits in fullscreen on some
+              browsers, this menu stays in our fullscreen element. */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setSpeedMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={speedMenuOpen}
+              aria-label="Playback speed"
+              className="h-10 min-w-14 cursor-pointer rounded-lg bg-white/10 px-2 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              {rate}×
+            </button>
+            {speedMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Playback speed"
+                className="absolute bottom-12 right-0 z-40 min-w-24 overflow-hidden rounded-lg border border-white/15 bg-slate-900 py-1 shadow-xl"
+              >
+                {PLAYBACK_RATES.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={rate === r}
+                    onClick={() => changeRate(r)}
+                    className={`block h-10 w-full px-3 text-left text-sm font-semibold text-white hover:bg-white/15 focus:outline-none focus-visible:bg-white/15 ${
+                      rate === r ? 'bg-white/20' : ''
+                    }`}
+                  >
+                    {r}×
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

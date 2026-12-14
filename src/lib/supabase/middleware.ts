@@ -64,7 +64,10 @@ const MAINTENANCE_CACHE_TTL_MS = 30_000;
  * - Supabase (API/Auth/Storage): wloxgtyqwktyksgqiitu.supabase.co
  * - Paystack inline checkout: js.paystack.co (script), checkout.paystack.com
  *   (payment iframe), api.paystack.co (gateway API)
- * - YouTube embeds: www.youtube-nocookie.com (frame)
+ * - YouTube embeds: www.youtube-nocookie.com (frame; www.youtube.com also
+ *   allowed because the player document may be served/redirected from
+ *   there in some regions/previews — postMessage in VideoPlayer accepts
+ *   only these two exact origins and only from our own iframe)
  * - Images: images.unsplash.com (default course art), Supabase storage,
  *   plus admin-controlled image_url / avatar_url values, which can point at
  *   any HTTPS host — hence `https:` on img-src (images cannot execute code).
@@ -82,7 +85,7 @@ function buildContentSecurityPolicy(nonce: string): string {
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
     "connect-src 'self' https://wloxgtyqwktyksgqiitu.supabase.co https://api.paystack.co https://challenges.cloudflare.com",
-    "frame-src 'self' https://www.youtube-nocookie.com https://checkout.paystack.com https://challenges.cloudflare.com",
+    "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://checkout.paystack.com https://challenges.cloudflare.com",
     "media-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
