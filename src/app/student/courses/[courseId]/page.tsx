@@ -125,8 +125,21 @@ export default async function StudentCourseOverviewPage({
     });
   });
 
+  // Partial credit: bar moves while watching (average per-lesson coverage).
+  const coverageByLesson = new Map(
+    progressList.map((pr: any) => [
+      pr.lesson_id,
+      pr.completed ? 100 : Math.min(100, Number(pr.coverage_percent ?? 0)),
+    ])
+  );
+  let coverageSum = 0;
+  modules.forEach((mod) =>
+    ((mod.lessons || []) as Lesson[]).forEach((l) => {
+      coverageSum += coverageByLesson.get(l.id) ?? 0;
+    })
+  );
   const percentComplete =
-    totalLessons > 0 ? Math.round((completedLessonIds.size / totalLessons) * 100) : 0;
+    totalLessons > 0 ? Math.round(coverageSum / totalLessons) : 0;
 
   // Fallback to first lesson if all complete
   const targetLessonId =

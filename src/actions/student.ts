@@ -67,23 +67,15 @@ export async function markLessonComplete(lessonId: string, courseId: string) {
     return { error: 'Lesson not found' };
   }
 
-  // Upsert progress
-  const { error } = await supabase.from('lesson_progress').upsert(
-    {
-      student_id: user.id,
-      lesson_id: lessonId,
-      course_id: courseId,
-      completed: true,
-      completed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'student_id,lesson_id' }
-  );
-
+  // Video lessons complete only by watched coverage (90%) — never by click.
+  const { data: rpcResult, error } = await supabase.rpc('complete_non_video_lesson', {
+    p_lesson_id: lessonId,
+  });
   if (error) {
-    console.error('markLessonComplete progress upsert failed', error);
-    return { error: 'Could not mark this lesson complete. Please try again.' };
+    console.error('complete_non_video_lesson failed', error);
+    return { error: 'Video lessons complete automatically once you have watched 90%.' };
   }
+  void rpcResult;
 
   // Staff preview progress must never mint a completion record or a
   // genuine certificate — completion/certificates are for enrolled

@@ -109,7 +109,7 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
   // Check if current lesson is completed
   const { data: progress } = await supabase
     .from('lesson_progress')
-    .select('completed, last_position_seconds')
+    .select('completed, last_position_seconds, coverage_percent')
     .eq('student_id', user.id)
     .eq('lesson_id', lessonId)
     .maybeSingle();
@@ -160,6 +160,8 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
             <VideoPlayer
               lessonId={lesson.id}
               initialPosition={initialPosition}
+              initialCoveragePercent={Number(progress?.coverage_percent ?? 0)}
+              initialCompleted={isCompleted}
               watermarkText={maskedEmail}
             />
           </div>
@@ -240,12 +242,20 @@ export default async function LessonViewerPage({ params }: LessonViewerPageProps
             </p>
           </div>
 
-          <LessonCompleteButton
-            key={lesson.id}
-            lessonId={lesson.id}
-            courseId={resolvedCourseId}
-            initialCompleted={isCompleted}
-          />
+          {lesson.type === 'video' ? (
+            <span className="text-xs font-bold text-jpmuted">
+              {isCompleted
+                ? 'Lesson completed'
+                : 'Completes automatically at 90% watched'}
+            </span>
+          ) : (
+            <LessonCompleteButton
+              key={lesson.id}
+              lessonId={lesson.id}
+              courseId={resolvedCourseId}
+              initialCompleted={isCompleted}
+            />
+          )}
         </div>
       </div>
 

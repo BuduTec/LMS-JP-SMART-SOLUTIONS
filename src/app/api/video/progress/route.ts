@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { notExpiredFilter } from '@/lib/enrolments';
+import { issueCertificate } from '@/lib/certificates';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -39,6 +40,21 @@ export async function POST(request: NextRequest) {
       { error: 'positionSeconds and durationSeconds must be valid non-negative numbers' },
       { status: 400 }
     );
+  }
+
+  const segStart = body.segmentStart ?? null;
+  const segEnd = body.segmentEnd ?? null;
+  const rate = body.rate ?? 1;
+  const videoDurationReported = body.videoDurationSeconds ?? 0;
+  for (const v of [segStart, segEnd]) {
+    if (v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > MAX_VIDEO_SECONDS)) {
+      return NextResponse.json({ error: 'Invalid segment' }, { status: 400 });
+    }
+  }
+  if (typeof rate !== 'number' || ![0.5,0.75,1,1.25,1.5,1.75,2].includes(rate) ||
+      typeof videoDurationReported !== 'number' || !Number.isFinite(videoDurationReported) ||
+      videoDurationReported < 0 || videoDurationReported > MAX_VIDEO_SECONDS) {
+    return NextResponse.json({ error: 'Invalid rate or duration' }, { status: 400 });
   }
 
   const supabase = await createClient();
@@ -109,51 +125,40 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // Clamp position to the real video length when known.
-  const videoDuration =
-    typeof lesson.video_duration_seconds === 'number' &&
-    lesson.video_duration_seconds > 0
-      ? lesson.video_duration_seconds
-      : null;
-  const positionSeconds = Math.round(
-    videoDuration ? Math.min(rawPos, videoDuration) : rawPos
-  );
+  // Coverage/completion decided server-side in the RPC: segment validation,
+  // range merging, 90% auto-complete. Direct student writes are revoked.
+  const { data: result, error: rpcError } = await supabase.rpc('record_lesson_progress', {
+    p_lesson_id: lesson.id,
+    p_segment_start: segStart,
+    p_segment_end: segEnd,
+    p_rate: rate,
+    p_position: rawPos,
+    p_duration: videoDurationReported,
+  });
+  if (rpcError) {
+    console.error('record_lesson_progress failed', rpcError);
+    return NextResponse.json({ error: 'Could not save lesson progress' }, { status: 500 });
+  }
+  const r = (result ?? {}) as Record<string, unknown>;
 
-  // Watch duration is monotonic: the client reports per-session watch
-  // seconds starting from 0, so never overwrite a larger stored total
-  // (merely opening a lesson must not wipe watch history).
-  const { data: existingProgress } = await supabase
-    .from('lesson_progress')
-    .select('watch_duration_seconds')
-    .eq('student_id', user.id)
-    .eq('lesson_id', lesson.id)
-    .maybeSingle();
-  const watchDurationSeconds = Math.max(
-    Math.round(rawDur),
-    existingProgress?.watch_duration_seconds ?? 0
-  );
-
-  // Upsert playback position without touching `completed` or `completed_at`.
-  // `course_id` is always derived server-side from `lessons.course_id`.
-  const { error: upsertError } = await supabase.from('lesson_progress').upsert(
-    {
-      student_id: user.id,
-      lesson_id: lesson.id,
-      course_id: lesson.course_id,
-      last_position_seconds: positionSeconds,
-      watch_duration_seconds: watchDurationSeconds,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'student_id,lesson_id' }
-  );
-
-  if (upsertError) {
-    console.error('video progress upsert failed', upsertError);
-    return NextResponse.json(
-      { error: 'Could not save lesson progress' },
-      { status: 500 }
-    );
+  // On completion, record course completion + certificate (students only).
+  if (r.completed === true && r.privileged !== true) {
+    const { data: allLessons } = await supabase.from('lessons').select('id')
+      .eq('course_id', lesson.course_id).eq('is_published', true);
+    const { data: done } = await supabase.from('lesson_progress').select('lesson_id')
+      .eq('student_id', user.id).eq('course_id', lesson.course_id).eq('completed', true);
+    if (allLessons?.length && done) {
+      const doneSet = new Set(done.map((d) => d.lesson_id));
+      if (allLessons.every((l) => doneSet.has(l.id))) {
+        await supabase.rpc('record_course_completion', { p_course_id: lesson.course_id });
+        await issueCertificate(user.id, lesson.course_id);
+      }
+    }
   }
 
-  return NextResponse.json({ success: true });
+  return NextResponse.json({
+    success: true,
+    coveragePercent: typeof r.coveragePercent === 'number' ? r.coveragePercent : 0,
+    completed: r.completed === true,
+  });
 }
