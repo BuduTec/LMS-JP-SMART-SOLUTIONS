@@ -160,6 +160,13 @@ export function VideoPlayer({
   const segmentStartRef = useRef<number | null>(null);
   const rateRef = useRef(1);
   const durationRef = useRef(0);
+  // Serializes progress beats so interval/pause/seek flushes cannot
+  // arrive out of order or duplicate the same segment.
+  const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastSentKeyRef = useRef<string>('');
+  const lastSentAtRef = useRef(0);
+  const currentLessonRef = useRef(lessonId);
+  currentLessonRef.current = lessonId;
 
   useEffect(() => {
     try {
@@ -190,37 +197,60 @@ export function VideoPlayer({
       segmentStartRef.current = isPlayingRef.current ? segEnd : null;
       const hasSegment = segStart !== null && segEnd > segStart;
       if (!hasSegment && Math.round(pos) === lastSavedPositionRef.current) return;
-      try {
-        const res = await fetch('/api/video/progress', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          keepalive,
-          body: JSON.stringify({
-            lessonId,
-            courseId,
-            positionSeconds: pos,
-            durationSeconds: Math.round(watchSecondsRef.current),
-            segmentStart: hasSegment ? segStart : null,
-            segmentEnd: hasSegment ? segEnd : null,
-            rate: rateRef.current,
-            videoDurationSeconds: durationRef.current,
-          }),
-        });
-        if (res.ok) {
-          lastSavedPositionRef.current = Math.round(pos);
-          const data = await res.json().catch(() => null);
-          if (data && typeof data.coveragePercent === 'number') {
-            setCoveragePercent(data.coveragePercent);
+      // Duplicate flush guard: pause + pagehide + unmount can all fire
+      // for the same segment/position; send it once.
+      const dedupeKey = `${lessonId}:${hasSegment ? segStart : ''}:${hasSegment ? segEnd : ''}:${Math.round(pos)}`;
+      if (
+        dedupeKey === lastSentKeyRef.current &&
+        Date.now() - lastSentAtRef.current < 3000
+      ) return;
+      lastSentKeyRef.current = dedupeKey;
+      lastSentAtRef.current = Date.now();
+      const payload = {
+        lessonId,
+        courseId,
+        positionSeconds: pos,
+        durationSeconds: Math.round(watchSecondsRef.current),
+        segmentStart: hasSegment ? segStart : null,
+        segmentEnd: hasSegment ? segEnd : null,
+        rate: rateRef.current,
+        videoDurationSeconds: durationRef.current,
+      };
+      const doSend = async () => {
+        try {
+          const res = await fetch('/api/video/progress', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            keepalive,
+            body: JSON.stringify(payload),
+          });
+          if (res.ok) {
+            lastSavedPositionRef.current = Math.round(pos);
+            const data = await res.json().catch(() => null);
+            // Ignore a late response from the previous lesson.
+            if (payload.lessonId === currentLessonRef.current) {
+              if (data && typeof data.coveragePercent === 'number') {
+                setCoveragePercent((prev) => Math.max(prev, data.coveragePercent));
+              }
+              if (data?.completed === true) setLessonCompleted(true);
+            }
+          } else {
+            lastSentKeyRef.current = '';
+            if (hasSegment && segmentStartRef.current === segEnd) {
+              segmentStartRef.current = segStart; // retry segment next beat
+            }
           }
-          if (data?.completed === true) setLessonCompleted(true);
-        } else if (hasSegment && segmentStartRef.current === segEnd) {
-          segmentStartRef.current = segStart; // retry segment next beat
+        } catch {
+          lastSentKeyRef.current = '';
+          if (hasSegment && segmentStartRef.current === segEnd) {
+            segmentStartRef.current = segStart;
+          }
         }
-      } catch {
-        if (hasSegment && segmentStartRef.current === segEnd) {
-          segmentStartRef.current = segStart;
-        }
-      }
+      };
+      // Always queue (keepalive is on the fetch itself) so an unload
+      // flush can never overtake an in-flight beat and lose coverage.
+      sendQueueRef.current = sendQueueRef.current.then(doSend, doSend);
+      await sendQueueRef.current;
     },
     [courseId, flushWatchAccumulator, lessonId]
   );
@@ -236,6 +266,17 @@ export function VideoPlayer({
     playSegmentStartRef.current = null;
     segmentStartRef.current = null;
     isPlayingRef.current = false;
+    // Cross-video reset: never carry coverage/completion/duration/rate
+    // or a half-open segment from the previous lesson into this one.
+    durationRef.current = 0;
+    rateRef.current = 1;
+    hasStartedRef.current = false;
+    desiredPlayingRef.current = null;
+    pendingPlayRef.current = false;
+    lastSentKeyRef.current = '';
+    setCoveragePercent(initialCoveragePercent);
+    setLessonCompleted(initialCompleted);
+    setRate(1);
     setReady(false);
     setPlaying(false);
     setBuffering(false);
@@ -308,7 +349,7 @@ export function VideoPlayer({
     return () => {
       isMounted = false;
     };
-  }, [initialPosition, lessonId]);
+  }, [initialPosition, initialCoveragePercent, initialCompleted, lessonId]);
 
   const sendListeningHandshake = useCallback(() => {
     const win = iframeRef.current?.contentWindow;

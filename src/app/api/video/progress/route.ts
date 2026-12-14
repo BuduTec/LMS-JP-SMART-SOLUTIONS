@@ -147,8 +147,12 @@ export async function POST(request: NextRequest) {
 
   // On completion, record course completion + certificate (students only).
   if (r.completed === true && r.privileged !== true) {
-    const { data: allLessons } = await supabase.from('lessons').select('id')
+    const { data: allLessonsRaw } = await supabase.from('lessons').select('id, module_id')
       .eq('course_id', lesson.course_id).eq('is_published', true);
+    const { data: publishedModules } = await supabase.from('modules').select('id')
+      .eq('course_id', lesson.course_id).eq('is_published', true);
+    const publishedModuleIds = new Set((publishedModules || []).map((m) => m.id));
+    const allLessons = (allLessonsRaw || []).filter((l) => publishedModuleIds.has(l.module_id));
     const { data: done } = await supabase.from('lesson_progress').select('lesson_id')
       .eq('student_id', user.id).eq('course_id', lesson.course_id).eq('completed', true);
     if (allLessons?.length && done) {
