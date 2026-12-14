@@ -376,7 +376,7 @@ export default async function AdminAuditLogsPage({
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Timestamp</th>
@@ -399,7 +399,7 @@ export default async function AdminAuditLogsPage({
                     key={log.id}
                     className="hover:bg-slate-50/70 transition-colors"
                   >
-                    <td className="p-4 pl-5 text-jpmuted whitespace-nowrap">
+                    <td data-label="Timestamp" className="p-4 pl-5 text-jpmuted whitespace-nowrap">
                       <div>{new Date(log.created_at).toLocaleString()}</div>
                       {log.request_id && (
                         <div
@@ -411,7 +411,7 @@ export default async function AdminAuditLogsPage({
                       )}
                     </td>
 
-                    <td className="p-4 whitespace-nowrap">
+                    <td data-label="Action & Outcome" className="p-4 whitespace-nowrap">
                       <div className="flex flex-col items-start gap-1.5">
                         <span className="font-mono text-jpblue font-bold px-2 py-0.5 rounded bg-blue-50 border border-blue-100">
                           {log.action}
@@ -426,7 +426,7 @@ export default async function AdminAuditLogsPage({
                       </div>
                     </td>
 
-                    <td className="p-4">
+                    <td data-label="Actor" className="p-4">
                       <div className="font-semibold text-jpdark">
                         {actorName}
                       </div>
@@ -439,7 +439,7 @@ export default async function AdminAuditLogsPage({
                       )}
                     </td>
 
-                    <td className="p-4 text-jpmuted">
+                    <td data-label="Resource" className="p-4 text-jpmuted">
                       {log.resource_type || log.resource_id ? (
                         <div className="font-mono text-[11px]">
                           <span className="font-semibold text-slate-700">
@@ -459,7 +459,7 @@ export default async function AdminAuditLogsPage({
                       )}
                     </td>
 
-                    <td className="p-4 pr-5 min-w-[260px] max-w-md">
+                    <td data-label="Event Details" className="p-4 pr-5 min-w-[260px] max-w-md">
                       {log.details ? (
                         <details className="group">
                           <summary className="cursor-pointer list-none font-mono text-[11px] text-slate-700 hover:text-jpblue">

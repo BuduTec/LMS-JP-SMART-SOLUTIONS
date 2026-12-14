@@ -68,7 +68,7 @@ export default async function AdminEnrolmentsPage({ searchParams }: AdminEnrolme
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Student</th>
@@ -90,14 +90,14 @@ export default async function AdminEnrolmentsPage({ searchParams }: AdminEnrolme
                     : 'Active';
                 return (
                   <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="p-4 pl-5">
+                    <td data-label="Student" className="p-4 pl-5">
                       <div className="font-bold text-jpdark">{e.student?.full_name || 'Student'}</div>
                       <div className="text-[11px] text-jpmuted">{e.student?.email}</div>
                     </td>
-                    <td className="p-4 font-semibold text-jpdark">{e.course?.title}</td>
-                    <td className="p-4 text-jpmuted">{formatDate(e.enrolled_at)}</td>
-                    <td className="p-4 text-jpmuted italic">{e.notes || 'Online checkout'}</td>
-                    <td className="p-4 text-right pr-5">
+                    <td data-label="Enrolled Course" className="p-4 font-semibold text-jpdark">{e.course?.title}</td>
+                    <td data-label="Enrolled Date" className="p-4 text-jpmuted">{formatDate(e.enrolled_at)}</td>
+                    <td data-label="Notes" className="p-4 text-jpmuted italic">{e.notes || 'Online checkout'}</td>
+                    <td data-label="Status" className="p-4 text-right pr-5">
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                           status === 'Active'
@@ -110,7 +110,7 @@ export default async function AdminEnrolmentsPage({ searchParams }: AdminEnrolme
                         {status}
                       </span>
                     </td>
-                    <td className="p-4 text-right pr-5">
+                    <td data-label="Actions" className="p-4 text-right pr-5">
                       {status === 'Active' && <RevokeEnrolmentForm enrolmentId={e.id} />}
                     </td>
                   </tr>

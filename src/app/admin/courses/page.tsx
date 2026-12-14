@@ -70,7 +70,7 @@ export default async function AdminCoursesPage({ searchParams }: AdminCoursesPag
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Title</th>
@@ -86,14 +86,14 @@ export default async function AdminCoursesPage({ searchParams }: AdminCoursesPag
 
                 return (
                   <tr key={course.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="p-4 pl-5 font-bold text-jpdark max-w-xs">
+                    <td data-label="Title" className="p-4 pl-5 font-bold text-jpdark max-w-xs">
                       <div>{course.title}</div>
                       <span className="text-[11px] text-jpmuted font-normal">/{course.slug}</span>
                     </td>
-                    <td className="p-4 text-jpmuted">
+                    <td data-label="Category" className="p-4 text-jpmuted">
                       {course.category?.name || 'Uncategorized'}
                     </td>
-                    <td className="p-4">
+                    <td data-label="Status" className="p-4">
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                           isPublished
@@ -104,10 +104,10 @@ export default async function AdminCoursesPage({ searchParams }: AdminCoursesPag
                         {course.status}
                       </span>
                     </td>
-                    <td className="p-4 font-bold text-jpdark">
+                    <td data-label="Tuition" className="p-4 font-bold text-jpdark">
                       {formatCurrency(course.price, course.currency)}
                     </td>
-                    <td className="p-4 text-right pr-5 space-x-2">
+                    <td data-label="Actions" className="p-4 text-right pr-5 space-x-2">
                       <Link
                         href={`/admin/courses/${course.id}`}
                         className="btn-outline text-[11px] py-1.5 px-3 inline-flex items-center gap-1"

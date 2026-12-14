@@ -53,7 +53,7 @@ export default async function AdminStudentsPage({ searchParams }: AdminStudentsP
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Student</th>
@@ -71,18 +71,18 @@ export default async function AdminStudentsPage({ searchParams }: AdminStudentsP
 
                 return (
                   <tr key={student.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="p-4 pl-5">
+                    <td data-label="Student" className="p-4 pl-5">
                       <div className="font-bold text-jpdark">{student.full_name || 'Anonymous Student'}</div>
                       <span className="text-[11px] text-jpmuted">{student.email}</span>
                     </td>
-                    <td className="p-4 text-jpmuted">
+                    <td data-label="Contact" className="p-4 text-jpmuted">
                       {student.phone || 'No phone provided'}
                     </td>
-                    <td className="p-4 font-bold text-jpdark">
+                    <td data-label="Enrolments" className="p-4 font-bold text-jpdark">
                       {enrolmentCount} {enrolmentCount === 1 ? 'course' : 'courses'}
                     </td>
-                    <td className="p-4 text-jpmuted">{formatDate(student.created_at)}</td>
-                    <td className="p-4">
+                    <td data-label="Joined Date" className="p-4 text-jpmuted">{formatDate(student.created_at)}</td>
+                    <td data-label="Status" className="p-4">
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
                           student.is_active
@@ -93,7 +93,7 @@ export default async function AdminStudentsPage({ searchParams }: AdminStudentsP
                         {student.is_active ? 'Active' : 'Suspended'}
                       </span>
                     </td>
-                    <td className="p-4 text-right pr-5">
+                    <td data-label="Actions" className="p-4 text-right pr-5">
                       <InlineActionButton
                         action={deactivateStudent.bind(null, student.id, !student.is_active)}
                         requireConfirm={student.is_active}

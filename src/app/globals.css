@@ -106,3 +106,45 @@
       linear-gradient(135deg, #071525 0%, #0b2d55 55%, #0B63CE 100%);
   }
 }
+
+/* Admin/instructor tables: stacked labelled cards on phones so the last
+   columns (Amount, Date, Status, Actions) are never cut off or hidden
+   behind sideways scrolling. Desktop table layout is unchanged (md+). */
+@media (max-width: 767px) {
+  .table-cards,
+  .table-cards tbody,
+  .table-cards tr,
+  .table-cards td {
+    display: block;
+    width: 100%;
+  }
+  .table-cards thead {
+    display: none;
+  }
+  .table-cards tr {
+    padding: 0.75rem 1rem;
+  }
+  .table-cards tbody tr + tr {
+    border-top: 1px solid #f1f5f9;
+  }
+  .table-cards td {
+    padding: 0.3rem 0;
+    max-width: none;
+    min-width: 0;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .table-cards td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 0.1rem;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #64748b;
+  }
+}

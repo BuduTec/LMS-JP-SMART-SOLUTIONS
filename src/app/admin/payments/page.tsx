@@ -52,7 +52,7 @@ export default async function AdminPaymentsPage({ searchParams }: AdminPaymentsP
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Reference</th>
@@ -66,21 +66,21 @@ export default async function AdminPaymentsPage({ searchParams }: AdminPaymentsP
             <tbody className="divide-y divide-slate-100">
               {payments.map((p: any) => (
                 <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                  <td className="p-4 pl-5 font-mono text-jpblue font-semibold">
+                  <td data-label="Reference" className="p-4 pl-5 font-mono text-jpblue font-semibold">
                     {p.payment_reference}
                   </td>
-                  <td className="p-4">
+                  <td data-label="Student" className="p-4">
                     <div className="font-bold text-jpdark">{p.student?.full_name || 'Student'}</div>
                     <div className="text-[11px] text-jpmuted">{p.student?.email}</div>
                   </td>
-                  <td className="p-4 text-jpdark font-medium max-w-xs truncate">
+                  <td data-label="Course" className="p-4 text-jpdark font-medium max-w-xs truncate">
                     {p.course?.title || 'Unknown Course'}
                   </td>
-                  <td className="p-4 font-extrabold text-jpdark">
+                  <td data-label="Amount" className="p-4 font-extrabold text-jpdark">
                     {formatCurrency(p.amount, p.currency)}
                   </td>
-                  <td className="p-4 text-jpmuted">{formatDate(p.created_at)}</td>
-                  <td className="p-4 text-right pr-5">
+                  <td data-label="Date" className="p-4 text-jpmuted">{formatDate(p.created_at)}</td>
+                  <td data-label="Status" className="p-4 text-right pr-5">
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                         p.status === 'successful'
