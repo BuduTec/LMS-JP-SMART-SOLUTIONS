@@ -30,6 +30,9 @@ export async function submitContactMessage(formData: FormData) {
     .slice(0, 64);
   const limit = await checkRateLimit(`contact:${ip}:${email}`, 5, 3600);
   if (!limit.allowed) return { error: limit.message };
+  // IP-only cap too, so rotating sender emails cannot bypass the limit.
+  const ipLimit = await checkRateLimit(`contact-ip:${ip}`, 10, 3600);
+  if (!ipLimit.allowed) return { error: ipLimit.message };
 
   let admin;
   try {
