@@ -76,6 +76,14 @@ export default function CheckoutPage() {
   // overwrite the discount for the currency now selected (nor clear
   // the validating flag while a newer validation is still running).
   const discountValidationSeq = useRef(0);
+  // "CURRENCY:CODE" of a code the server definitively rejected in that
+  // currency (invalid/expired/fixed-NGN-in-USD). Pay must not re-send
+  // it: initiatePayment would reject the whole checkout, trapping the
+  // student who just wants to pay full price in this currency. The
+  // code stays typed so switching back re-validates it there.
+  // Transient failures (rate limit, network) are NOT recorded here —
+  // Pay still sends the code and the server re-validates it.
+  const [rejectedDiscountKey, setRejectedDiscountKey] = useState<string | null>(null);
 
   // Prices the course actually has, from course_prices with the legacy
   // single price as fallback. The student can only pick a currency the
@@ -116,7 +124,13 @@ export default function CheckoutPage() {
       if (seq !== discountValidationSeq.current) return;
       if (result.error) {
         toast.error(result.error);
+        if (!result.error.startsWith('Too many attempts')) {
+          setRejectedDiscountKey(
+            `${next}:${codeToRevalidate.trim().toUpperCase()}`
+          );
+        }
       } else if (result.discountCode) {
+        setRejectedDiscountKey(null);
         setAppliedDiscount(result.discountCode);
         toast.success(
           `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || next)}`
@@ -182,13 +196,26 @@ export default function CheckoutPage() {
   }, [courseId]);
 
   // Auto-apply discount code from URL (once the course — and its
-  // currency — has loaded, so the discount is validated in the right one)
+  // currency — has loaded, so the discount is validated in the right one).
+  // Guarded by ref: enrolment-check completion re-runs this effect while
+  // the first validation is still in flight, which would burn the
+  // discount rate limit on a duplicate check.
+  const autoAppliedCodeRef = useRef<string | null>(null);
   useEffect(() => {
     const code = searchParams.get('code');
-    if (code && course && !appliedDiscount && !alreadyEnrolled && !checkingEnrolment) {
+    if (
+      code &&
+      course &&
+      !appliedDiscount &&
+      !alreadyEnrolled &&
+      !checkingEnrolment &&
+      autoAppliedCodeRef.current !== code
+    ) {
+      autoAppliedCodeRef.current = code;
       setDiscountCode(code);
       handleApplyDiscount(code);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [course, alreadyEnrolled, checkingEnrolment]);
 
   const handleApplyDiscount = async (code?: string) => {
@@ -207,7 +234,13 @@ export default function CheckoutPage() {
       if (result.error) {
         toast.error(result.error);
         setAppliedDiscount(null);
+        if (!result.error.startsWith('Too many attempts')) {
+          setRejectedDiscountKey(
+            `${currencyAtStart}:${codeToValidate.trim().toUpperCase()}`
+          );
+        }
       } else if (result.discountCode) {
+        setRejectedDiscountKey(null);
         setAppliedDiscount(result.discountCode);
         toast.success(
           `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || currencyAtStart)}`
@@ -235,9 +268,16 @@ export default function CheckoutPage() {
       // Send the typed code too, not only the applied one: the server
       // re-validates it in the charge currency, so a discount can never
       // be silently dropped by a currency switch or a missed Apply tap.
+      // Exception: a code already rejected in this currency is not
+      // re-sent, or the server would block the full-price checkout.
+      const typedCode = discountCode.trim();
+      const typedCodeRejected =
+        typedCode !== '' &&
+        rejectedDiscountKey === `${currency}:${typedCode.toUpperCase()}`;
       const initResult = await initiatePayment(
         courseId,
-        appliedDiscount?.code || discountCode.trim() || undefined,
+        appliedDiscount?.code ||
+          (typedCodeRejected ? undefined : typedCode || undefined),
         availableCurrencies.length > 0 ? currency : undefined
       );
 
@@ -497,6 +537,7 @@ export default function CheckoutPage() {
                         discountValidationSeq.current++;
                         setValidatingDiscount(false);
                         setAppliedDiscount(null);
+                        setRejectedDiscountKey(null);
                         setDiscountCode('');
                       }}
                     >
