@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import toast from 'react-hot-toast';
@@ -71,6 +71,55 @@ export default function CheckoutPage() {
   const [alreadyEnrolled, setAlreadyEnrolled] = useState(false);
   const [checkingEnrolment, setCheckingEnrolment] = useState(true);
   const [enrolmentCheckError, setEnrolmentCheckError] = useState<string | null>(null);
+  // Monotonic id for discount validations: rapid currency toggles or
+  // Apply taps can resolve out of order, and a stale result must never
+  // overwrite the discount for the currency now selected (nor clear
+  // the validating flag while a newer validation is still running).
+  const discountValidationSeq = useRef(0);
+  // "CURRENCY:CODE" of a code the server definitively rejected in that
+  // currency (invalid/expired/fixed-NGN-in-USD). Pay must not re-send
+  // it: initiatePayment would reject the whole checkout, trapping the
+  // student who just wants to pay full price in this currency. The
+  // code stays typed so switching back re-validates it there.
+  // Transient failures (rate limit, network) are NOT recorded here —
+  // Pay still sends the code and the server re-validates it.
+  const [rejectedDiscountKey, setRejectedDiscountKey] = useState<string | null>(null);
+  // Session cache of discount validations, keyed "CURRENCY:CODE".
+  // validateDiscountCodeAction is rate-limited to 10 checks / 10 min
+  // per user (anti-guessing), and every currency switch re-validates —
+  // toggling USD<->NGN a few times would burn the whole budget on a
+  // code already proven in that currency and lock the student out.
+  // Cached results are display-only: initiatePayment re-validates the
+  // code server-side in the charge currency before any amount is set,
+  // so a stale cache can never change what is charged. Definitive
+  // rejections are cached too (fixed-NGN code toggled into USD), but
+  // only currency switches read them — an explicit Apply tap always
+  // re-checks with the server. Rate-limit/transient errors are never
+  // cached.
+  const discountValidationCache = useRef(
+    new Map<string, { discountCode?: any; error?: string }>()
+  );
+  const discountCacheKey = (code: string, curr: CourseCurrency) =>
+    `${curr}:${code.trim().toUpperCase().replace(/\s+/g, '')}`;
+  const validateDiscountCached = async (
+    code: string,
+    curr: CourseCurrency,
+    allowCachedRejection: boolean
+  ) => {
+    const key = discountCacheKey(code, curr);
+    const cached = discountValidationCache.current.get(key);
+    if (cached && (cached.discountCode || allowCachedRejection)) {
+      return cached;
+    }
+    const result = await validateDiscountCodeAction(code, courseId, curr);
+    if (
+      result.discountCode ||
+      (result.error && !result.error.startsWith('Too many attempts'))
+    ) {
+      discountValidationCache.current.set(key, result);
+    }
+    return result;
+  };
 
   // Prices the course actually has, from course_prices with the legacy
   // single price as fallback. The student can only pick a currency the
@@ -86,13 +135,48 @@ export default function CheckoutPage() {
   const compareAtInCurrency = selectedPriceDetail?.compareAtAmount ?? null;
   const saleDiscountPercent = selectedPriceDetail?.discountPercent ?? null;
 
-  // Changing currency voids the discount: it was validated against the
-  // other currency's price. The code stays typed in; the student taps
-  // Apply again in the new currency.
-  const handleCurrencyChange = (next: CourseCurrency) => {
+  // Changing currency re-validates the discount against the new
+  // currency's price (14 Dec bug: switching USD $75 -> NGN silently
+  // voided the discount and charged the full NGN price). The applied
+  // discount is cleared only while re-validating, and Pay is disabled
+  // until the new-currency amount is known.
+  const handleCurrencyChange = async (next: CourseCurrency) => {
     if (next === currency) return;
+    const codeToRevalidate = appliedDiscount?.code || discountCode.trim();
     setCurrency(next);
     setAppliedDiscount(null);
+    const seq = ++discountValidationSeq.current;
+    if (!codeToRevalidate) {
+      setValidatingDiscount(false);
+      return;
+    }
+    setValidatingDiscount(true);
+    try {
+      const result = await validateDiscountCached(codeToRevalidate, next, true);
+      if (seq !== discountValidationSeq.current) return;
+      if (result.error) {
+        toast.error(result.error);
+        if (!result.error.startsWith('Too many attempts')) {
+          setRejectedDiscountKey(
+            `${next}:${codeToRevalidate.trim().toUpperCase()}`
+          );
+        }
+      } else if (result.discountCode) {
+        setRejectedDiscountKey(null);
+        setAppliedDiscount(result.discountCode);
+        toast.success(
+          `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || next)}`
+        );
+      }
+    } catch {
+      if (seq === discountValidationSeq.current) {
+        toast.error('Failed to validate discount code');
+      }
+    } finally {
+      if (seq === discountValidationSeq.current) {
+        setValidatingDiscount(false);
+      }
+    }
   };
 
   useEffect(() => {
@@ -144,13 +228,26 @@ export default function CheckoutPage() {
   }, [courseId]);
 
   // Auto-apply discount code from URL (once the course — and its
-  // currency — has loaded, so the discount is validated in the right one)
+  // currency — has loaded, so the discount is validated in the right one).
+  // Guarded by ref: enrolment-check completion re-runs this effect while
+  // the first validation is still in flight, which would burn the
+  // discount rate limit on a duplicate check.
+  const autoAppliedCodeRef = useRef<string | null>(null);
   useEffect(() => {
     const code = searchParams.get('code');
-    if (code && course && !appliedDiscount && !alreadyEnrolled && !checkingEnrolment) {
+    if (
+      code &&
+      course &&
+      !appliedDiscount &&
+      !alreadyEnrolled &&
+      !checkingEnrolment &&
+      autoAppliedCodeRef.current !== code
+    ) {
+      autoAppliedCodeRef.current = code;
       setDiscountCode(code);
       handleApplyDiscount(code);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [course, alreadyEnrolled, checkingEnrolment]);
 
   const handleApplyDiscount = async (code?: string) => {
@@ -160,22 +257,39 @@ export default function CheckoutPage() {
       return;
     }
 
+    const seq = ++discountValidationSeq.current;
+    const currencyAtStart = currency;
     setValidatingDiscount(true);
     try {
-      const result = await validateDiscountCodeAction(codeToValidate, courseId, currency);
+      const result = await validateDiscountCached(
+        codeToValidate,
+        currencyAtStart,
+        false
+      );
+      if (seq !== discountValidationSeq.current) return;
       if (result.error) {
         toast.error(result.error);
         setAppliedDiscount(null);
+        if (!result.error.startsWith('Too many attempts')) {
+          setRejectedDiscountKey(
+            `${currencyAtStart}:${codeToValidate.trim().toUpperCase()}`
+          );
+        }
       } else if (result.discountCode) {
+        setRejectedDiscountKey(null);
         setAppliedDiscount(result.discountCode);
         toast.success(
-          `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || 'NGN')}`
+          `Discount applied! You save ${formatCurrency(result.discountCode.discount, result.discountCode.currency || currencyAtStart)}`
         );
       }
     } catch (err) {
-      toast.error('Failed to validate discount code');
+      if (seq === discountValidationSeq.current) {
+        toast.error('Failed to validate discount code');
+      }
     } finally {
-      setValidatingDiscount(false);
+      if (seq === discountValidationSeq.current) {
+        setValidatingDiscount(false);
+      }
     }
   };
 
@@ -187,9 +301,19 @@ export default function CheckoutPage() {
 
     setInitiating(true);
     try {
+      // Send the typed code too, not only the applied one: the server
+      // re-validates it in the charge currency, so a discount can never
+      // be silently dropped by a currency switch or a missed Apply tap.
+      // Exception: a code already rejected in this currency is not
+      // re-sent, or the server would block the full-price checkout.
+      const typedCode = discountCode.trim();
+      const typedCodeRejected =
+        typedCode !== '' &&
+        rejectedDiscountKey === `${currency}:${typedCode.toUpperCase()}`;
       const initResult = await initiatePayment(
         courseId,
-        appliedDiscount?.code,
+        appliedDiscount?.code ||
+          (typedCodeRejected ? undefined : typedCode || undefined),
         availableCurrencies.length > 0 ? currency : undefined
       );
 
@@ -262,8 +386,13 @@ export default function CheckoutPage() {
     }
   };
 
-  const finalAmount = appliedDiscount
-    ? appliedDiscount.amount
+  // Never display a discount amount validated in another currency.
+  const activeDiscount =
+    appliedDiscount && appliedDiscount.currency === currency
+      ? appliedDiscount
+      : null;
+  const finalAmount = activeDiscount
+    ? activeDiscount.amount
     : priceInCurrency;
   const originalAmount = priceInCurrency;
   const hasAvailablePrice =
@@ -357,7 +486,7 @@ export default function CheckoutPage() {
                       </span>
                       <span
                         className={
-                          appliedDiscount
+                          activeDiscount
                             ? 'line-through text-muted-foreground'
                             : 'font-semibold'
                         }
@@ -371,22 +500,22 @@ export default function CheckoutPage() {
                     <span className="text-muted-foreground">Course price</span>
                     <span
                       className={
-                        appliedDiscount ? 'line-through text-muted-foreground' : ''
+                        activeDiscount ? 'line-through text-muted-foreground' : ''
                       }
                     >
                       {formatCurrency(originalAmount, currency)}
                     </span>
                   </div>
                 )}
-                {appliedDiscount && (
+                {activeDiscount && (
                   <>
                     <div className="flex justify-between text-sm text-green-600">
-                      <span>Discount ({appliedDiscount.code})</span>
+                      <span>Discount ({activeDiscount.code})</span>
                       <span>
                         -
                         {formatCurrency(
-                          appliedDiscount.discount,
-                          appliedDiscount.currency || 'NGN'
+                          activeDiscount.discount,
+                          activeDiscount.currency || 'NGN'
                         )}
                       </span>
                     </div>
@@ -397,7 +526,7 @@ export default function CheckoutPage() {
                       <span className="font-semibold">
                         {formatCurrency(
                           finalAmount,
-                          appliedDiscount.currency || currency
+                          activeDiscount.currency || currency
                         )}
                       </span>
                     </div>
@@ -408,7 +537,7 @@ export default function CheckoutPage() {
                   <span>
                     {formatCurrency(
                       finalAmount,
-                      appliedDiscount?.currency || currency
+                      activeDiscount?.currency || currency
                     )}
                   </span>
                 </div>
@@ -423,24 +552,28 @@ export default function CheckoutPage() {
                 <CardTitle>Discount Code</CardTitle>
               </CardHeader>
               <CardContent>
-                {appliedDiscount ? (
+                {activeDiscount ? (
                   <div className="flex items-center justify-between p-3 bg-green-50 border border-green-200 rounded-lg">
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="h-5 w-5 text-green-600" />
                       <div>
                         <p className="font-medium text-green-900">
-                          {appliedDiscount.code}
+                          {activeDiscount.code}
                         </p>
                         <p className="text-sm text-green-700">
-                          {appliedDiscount.discountPercentage}% off applied
+                          {activeDiscount.discountPercentage}% off applied
                         </p>
                       </div>
                     </div>
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={validatingDiscount || initiating}
                       onClick={() => {
+                        discountValidationSeq.current++;
+                        setValidatingDiscount(false);
                         setAppliedDiscount(null);
+                        setRejectedDiscountKey(null);
                         setDiscountCode('');
                       }}
                     >
@@ -455,12 +588,12 @@ export default function CheckoutPage() {
                       onChange={(e) =>
                         setDiscountCode(e.target.value.toUpperCase())
                       }
-                      disabled={validatingDiscount}
+                      disabled={validatingDiscount || initiating}
                     />
                     <Button
                       variant="outline"
                       onClick={() => handleApplyDiscount()}
-                      disabled={validatingDiscount || !discountCode.trim()}
+                      disabled={validatingDiscount || initiating || !discountCode.trim()}
                     >
                       {validatingDiscount ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -493,6 +626,7 @@ export default function CheckoutPage() {
                           <button
                             key={c}
                             type="button"
+                            disabled={validatingDiscount || initiating}
                             onClick={() => handleCurrencyChange(c)}
                             className={`rounded-lg border px-3 py-2.5 text-sm font-semibold transition-colors ${
                               currency === c
@@ -540,6 +674,7 @@ export default function CheckoutPage() {
                   disabled={
                     processing ||
                     initiating ||
+                    validatingDiscount ||
                     checkingEnrolment ||
                     Boolean(enrolmentCheckError) ||
                     !hasAvailablePrice
@@ -563,7 +698,7 @@ export default function CheckoutPage() {
                       Pay{' '}
                       {formatCurrency(
                         finalAmount,
-                        appliedDiscount?.currency || currency
+                        activeDiscount?.currency || currency
                       )}
                     </>
                   )}
