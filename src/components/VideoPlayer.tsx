@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Settings,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -65,6 +66,23 @@ const YOUTUBE_PLAYER_ORIGINS = [
 ] as const;
 const PROGRESS_INTERVAL_MS = 15_000;
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+// Video quality: YouTube deprecated setPlaybackQuality /
+// getAvailableQualityLevels in Oct 2019 and states calls are no-ops;
+// final quality is chosen by YouTube from connection + player size.
+// This selector is therefore best-effort only: it sends the legacy
+// command (some embeds still honour it) and is labelled as such in
+// the UI. Reliable quality control requires private hosting (Bunny).
+const QUALITY_LEVELS = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'tiny', label: '144p' },
+  { value: 'small', label: '240p' },
+  { value: 'medium', label: '360p' },
+  { value: 'large', label: '480p' },
+  { value: 'hd720', label: '720p' },
+  { value: 'hd1080', label: '1080p' },
+] as const;
+type QualityValue = (typeof QUALITY_LEVELS)[number]['value'];
+const QUALITY_STORAGE_KEY = 'jp-video-quality';
 
 interface FullscreenDocument extends Document {
   webkitFullscreenEnabled?: boolean;
@@ -112,6 +130,9 @@ export function VideoPlayer({
   const [rate, setRate] = useState(1);
   const [captionsOn, setCaptionsOn] = useState(false);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
+  const [quality, setQuality] = useState<QualityValue>('auto');
+  const qualityRef = useRef<QualityValue>('auto');
   const [scrubTime, setScrubTime] = useState<number | null>(null);
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -125,6 +146,16 @@ export function VideoPlayer({
   const isPlayingRef = useRef<boolean>(false);
   const scrubbingRef = useRef(false);
   const pendingPlayRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+      if (stored && QUALITY_LEVELS.some((q) => q.value === stored)) {
+        setQuality(stored as QualityValue);
+        qualityRef.current = stored as QualityValue;
+      }
+    } catch { /* storage unavailable */ }
+  }, []);
 
   const flushWatchAccumulator = useCallback(() => {
     if (playSegmentStartRef.current !== null) {
@@ -295,6 +326,10 @@ export function VideoPlayer({
       setEnded(state === 0);
       if (state === 1) {
         setPlaying(true);
+        // Best-effort quality hint (legacy API, may be ignored).
+        if (qualityRef.current !== 'auto') {
+          command('setPlaybackQuality', [qualityRef.current]);
+        }
         if (!isPlayingRef.current) {
           isPlayingRef.current = true;
           playSegmentStartRef.current = Date.now();
@@ -310,7 +345,7 @@ export function VideoPlayer({
         }
       }
     },
-    [flushWatchAccumulator, sendProgress]
+    [command, flushWatchAccumulator, sendProgress]
   );
 
   // Listen to YouTube postMessage events + periodically flush progress.
@@ -467,6 +502,18 @@ export function VideoPlayer({
     };
   }, [pseudoFullscreen]);
 
+  useEffect(() => {
+    if (!speedMenuOpen && !qualityMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!(e.target as HTMLElement).closest('[data-player-menu]')) {
+        setSpeedMenuOpen(false);
+        setQualityMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [speedMenuOpen, qualityMenuOpen]);
+
   const inFullscreen = isFullscreen || pseudoFullscreen;
 
   const toggleFullscreen = useCallback(async () => {
@@ -497,7 +544,9 @@ export function VideoPlayer({
         setPseudoFullscreen(true);
       }
     } catch {
-      setPseudoFullscreen(true);
+      // Only fall back to pseudo-fullscreen when ENTERING; a failed
+      // exit must not trap the student in pseudo-fullscreen.
+      if (currentFs !== el) setPseudoFullscreen(true);
     }
   }, [pseudoFullscreen]);
 
@@ -509,8 +558,9 @@ export function VideoPlayer({
       return;
     }
     if (!ready && !playing) {
-      // Player not loaded yet: queue the tap instead of losing it.
-      pendingPlayRef.current = true;
+      // Player not loaded yet: queue the tap instead of losing it;
+      // a second tap cancels the queued play.
+      pendingPlayRef.current = !pendingPlayRef.current;
       return;
     }
     command(playing ? 'pauseVideo' : 'playVideo');
@@ -534,6 +584,8 @@ export function VideoPlayer({
   );
 
   const commitScrub = useCallback(() => {
+    // pointerup + blur can both fire for one scrub; commit once.
+    if (!scrubbingRef.current && scrubTime === null) return;
     if (scrubTime !== null) seekTo(scrubTime);
     scrubbingRef.current = false;
     setScrubTime(null);
@@ -570,6 +622,19 @@ export function VideoPlayer({
     [command]
   );
 
+  const changeQuality = useCallback(
+    (value: QualityValue) => {
+      setQuality(value);
+      qualityRef.current = value;
+      setQualityMenuOpen(false);
+      try {
+        window.localStorage.setItem(QUALITY_STORAGE_KEY, value);
+      } catch { /* storage unavailable */ }
+      if (value !== 'auto') command('setPlaybackQuality', [value]);
+    },
+    [command]
+  );
+
   const toggleCaptions = useCallback(() => {
     // Best-effort: only works when the video has a caption track. The
     // captions module is loaded/unloaded through the same command channel.
@@ -583,9 +648,10 @@ export function VideoPlayer({
     // would double-toggle), never act on modified/repeated keys, and only
     // handle shortcuts when focus is on the wrapper/shield itself.
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape' && speedMenuOpen) {
+    if (e.key === 'Escape' && (speedMenuOpen || qualityMenuOpen)) {
       e.stopPropagation();
       setSpeedMenuOpen(false);
+      setQualityMenuOpen(false);
       return;
     }
     const target = e.target as HTMLElement;
@@ -701,7 +767,7 @@ export function VideoPlayer({
           aria-hidden="true"
           onLoad={sendListeningHandshake}
           className="pointer-events-none absolute inset-0 h-full w-full border-0"
-          allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
+          allow="accelerometer; autoplay; encrypted-media; gyroscope"
         />
 
         {/* Transparent shield: covers the entire video so taps/clicks
@@ -715,6 +781,10 @@ export function VideoPlayer({
             e.preventDefault();
             e.stopPropagation();
             togglePlay();
+          }}
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            void toggleFullscreen();
           }}
           onContextMenu={(e) => e.preventDefault()}
           onAuxClick={(e) => e.preventDefault()}
@@ -738,7 +808,7 @@ export function VideoPlayer({
         )}
 
         {/* Big centre play button while paused (our button, above shield) */}
-        {!playing && !ended && (
+        {!playing && !ended && !buffering && (
           <button
             type="button"
             onClick={togglePlay}
@@ -754,7 +824,7 @@ export function VideoPlayer({
           </button>
         )}
 
-        {playing && buffering && (
+        {buffering && !ended && (
           <div className="pointer-events-none absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/60 p-3 text-white">
             <Loader2 className="h-6 w-6 animate-spin" />
           </div>
@@ -876,10 +946,13 @@ export function VideoPlayer({
           {/* Custom speed menu rendered inside the wrapper: a native
               <select> popup is unreliable/exits in fullscreen on some
               browsers, this menu stays in our fullscreen element. */}
-          <div className="relative shrink-0">
+          <div className="relative shrink-0" data-player-menu="true">
             <button
               type="button"
-              onClick={() => setSpeedMenuOpen((open) => !open)}
+              onClick={() => {
+                setQualityMenuOpen(false);
+                setSpeedMenuOpen((open) => !open);
+              }}
               aria-haspopup="menu"
               aria-expanded={speedMenuOpen}
               aria-label="Playback speed"
@@ -907,6 +980,50 @@ export function VideoPlayer({
                     {r}×
                   </button>
                 ))}
+              </div>
+            )}
+          </div>
+
+          <div className="relative shrink-0" data-player-menu="true">
+            <button
+              type="button"
+              onClick={() => {
+                setSpeedMenuOpen(false);
+                setQualityMenuOpen((open) => !open);
+              }}
+              aria-haspopup="menu"
+              aria-expanded={qualityMenuOpen}
+              aria-label="Video quality"
+              title="Video quality (YouTube may override)"
+              className="inline-flex h-10 min-w-14 cursor-pointer items-center justify-center gap-1 rounded-lg bg-white/10 px-2 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              <Settings className="h-4 w-4" />
+              {QUALITY_LEVELS.find((q) => q.value === quality)?.label}
+            </button>
+            {qualityMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Video quality"
+                className="absolute bottom-12 right-0 z-40 min-w-36 overflow-hidden rounded-lg border border-white/15 bg-slate-900 py-1 shadow-xl"
+              >
+                {QUALITY_LEVELS.map((q) => (
+                  <button
+                    key={q.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={quality === q.value}
+                    onClick={() => changeQuality(q.value)}
+                    className={`block h-10 w-full px-3 text-left text-sm font-semibold text-white hover:bg-white/15 focus:outline-none focus-visible:bg-white/15 ${
+                      quality === q.value ? 'bg-white/20' : ''
+                    }`}
+                  >
+                    {q.label}
+                  </button>
+                ))}
+                <p className="px-3 py-2 text-[11px] leading-snug text-slate-400">
+                  YouTube sets final quality from your connection and may
+                  override this choice.
+                </p>
               </div>
             )}
           </div>
