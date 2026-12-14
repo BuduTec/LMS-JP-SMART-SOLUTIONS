@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { Plus } from 'lucide-react';
+import { canManageAllCourses } from '@/lib/instructor-scope';
 import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 
 const PAGE_SIZE = 25;
@@ -25,10 +26,10 @@ export default async function InstructorAssessmentsPage({
 
   if (!user) redirect('/login');
 
-  const { data: instructorCourses } = await supabase
-    .from('courses')
-    .select('id')
-    .eq('instructor_id', user.id);
+  const allCourses = await canManageAllCourses(user.id);
+  let coursesQuery = supabase.from('courses').select('id');
+  if (!allCourses) coursesQuery = coursesQuery.eq('instructor_id', user.id);
+  const { data: instructorCourses } = await coursesQuery;
 
   const courseIds = (instructorCourses || []).map((c) => c.id);
 
@@ -70,8 +71,8 @@ export default async function InstructorAssessmentsPage({
         </Link>
       </div>
 
-      <div className="card-jp overflow-hidden border border-slate-200 bg-white">
-        <table className="w-full text-left text-xs">
+      <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
+        <table className="w-full min-w-[640px] text-left text-xs">
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
             <tr>
               <th className="p-4 pl-5">Assessment Title</th>

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { isTestPayment } from '@/lib/payments';
 
 export default async function AdminDashboardOverviewPage() {
   // Database only (Phase 1): no fake metrics. Every figure starts at zero
@@ -44,12 +45,13 @@ export default async function AdminDashboardOverviewPage() {
   // added into one total.
   const { data: payments } = await supabase
     .from('payments')
-    .select('amount, currency, status')
+    .select('amount, currency, status, is_test, metadata, created_at')
     .eq('status', 'successful');
-  const revenueNgn = (payments || [])
+  const livePayments = (payments || []).filter((p: any) => !isTestPayment(p));
+  const revenueNgn = livePayments
     .filter((p) => (p.currency || 'NGN') === 'NGN')
     .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-  const revenueUsd = (payments || [])
+  const revenueUsd = livePayments
     .filter((p) => p.currency === 'USD')
     .reduce((sum, p) => sum + Number(p.amount || 0), 0);
 
@@ -61,6 +63,8 @@ export default async function AdminDashboardOverviewPage() {
       amount,
       currency,
       status,
+      is_test,
+      metadata,
       created_at,
       student:profiles(full_name, email),
       course:courses(title)
@@ -99,7 +103,7 @@ export default async function AdminDashboardOverviewPage() {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         <Card className="border border-slate-200">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-bold uppercase tracking-wider text-jpmuted">
@@ -161,7 +165,7 @@ export default async function AdminDashboardOverviewPage() {
               {formatCurrency(revenueNgn, 'NGN')}
             </div>
             <p className="text-[11px] text-jpmuted mt-1">
-              {revenueUsd > 0 ? `${formatCurrency(revenueUsd, 'USD')} in USD · ` : ''}Successful payments only
+              {revenueUsd > 0 ? `${formatCurrency(revenueUsd, 'USD')} in USD · ` : ''}Live successful payments only (test excluded)
             </p>
           </CardContent>
         </Card>
@@ -180,7 +184,7 @@ export default async function AdminDashboardOverviewPage() {
 
           <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
             {recentPayments && recentPayments.length > 0 ? (
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[640px] text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
                   <tr>
                     <th className="p-3.5 pl-4">Student</th>
@@ -209,7 +213,7 @@ export default async function AdminDashboardOverviewPage() {
                               : 'bg-amber-50 text-amber-700'
                           }`}
                         >
-                          {p.status}
+                          {p.status}{isTestPayment(p) ? ' · TEST' : ''}
                         </span>
                       </td>
                     </tr>
@@ -235,7 +239,7 @@ export default async function AdminDashboardOverviewPage() {
 
           <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
             {recentStudents && recentStudents.length > 0 ? (
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[640px] text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
                   <tr>
                     <th className="p-3.5 pl-4">Name</th>

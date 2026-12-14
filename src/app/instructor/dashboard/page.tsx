@@ -2,6 +2,7 @@ import React from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { BookOpen, Users, CheckCircle2, Award, Plus, ArrowRight } from 'lucide-react';
+import { canManageAllCourses } from '@/lib/instructor-scope';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 
 export default async function InstructorDashboardPage() {
@@ -13,7 +14,8 @@ export default async function InstructorDashboardPage() {
   if (!user) return null;
 
   // Fetch courses assigned to instructor
-  const { data: courses } = await supabase
+  const allCourses = await canManageAllCourses(user.id);
+  let coursesQuery = supabase
     .from('courses')
     .select(`
       id,
@@ -22,7 +24,9 @@ export default async function InstructorDashboardPage() {
       category:categories(name),
       enrolments(count)
     `)
-    .eq('instructor_id', user.id);
+;
+  if (!allCourses) coursesQuery = coursesQuery.eq('instructor_id', user.id);
+  const { data: courses } = await coursesQuery;
 
   const assignedCourses = courses || [];
 
@@ -44,7 +48,7 @@ export default async function InstructorDashboardPage() {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
         <Card className="border border-slate-200">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-bold uppercase tracking-wider text-jpmuted">
@@ -92,8 +96,8 @@ export default async function InstructorDashboardPage() {
       {/* Courses List */}
       <div className="space-y-4">
         <h2 className="text-lg font-bold text-jpdark">Assigned Engineering Masterclasses</h2>
-        <div className="card-jp overflow-hidden border border-slate-200 bg-white">
-          <table className="w-full text-left text-xs">
+        <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
+          <table className="w-full min-w-[640px] text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Course Title</th>

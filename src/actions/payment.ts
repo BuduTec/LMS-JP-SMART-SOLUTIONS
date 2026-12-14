@@ -30,6 +30,13 @@ import {
 // real Paystack verification, or a server-validated 100% discount
 // (Batch 2 free-enrolment path below, which never touches Paystack).
 // The webhook handler is the other verification path.
+function paystackIsTestMode(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY?.startsWith('pk_test_') ||
+      process.env.PAYSTACK_SECRET_KEY?.startsWith('sk_test_')
+  );
+}
+
 function paystackConfigured(): boolean {
   return Boolean(
     process.env.PAYSTACK_SECRET_KEY &&
@@ -220,9 +227,11 @@ export async function initiatePayment(
         status: 'pending',
         discount_code: discount.code,
         discount_amount: discount.discountAmount,
+        is_test: paystackIsTestMode(),
         metadata: {
           discount_code_id: discount.discountCodeId,
           settlement: 'free_discount',
+          is_test: paystackIsTestMode(),
         },
       })
       .select('id')
@@ -359,9 +368,11 @@ export async function initiatePayment(
       status: 'pending',
       discount_code: discount?.code ?? null,
       discount_amount: discount?.discountAmount ?? null,
-      metadata: discount
-        ? { discount_code_id: discount.discountCodeId }
-        : null,
+      is_test: paystackIsTestMode(),
+      metadata: {
+        ...(discount ? { discount_code_id: discount.discountCodeId } : {}),
+        is_test: paystackIsTestMode(),
+      },
     })
     .select('id')
     .single();

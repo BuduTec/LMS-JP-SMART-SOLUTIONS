@@ -200,3 +200,20 @@ export function buildVerifiedPaymentMetadata(params: {
     },
   };
 }
+
+/** Cutoff: every checkout before this used Paystack TEST keys (live keys
+ * were not installed until after 13 Dec 2026). Rows from before it are
+ * test payments even if is_test was not yet recorded. */
+export const TEST_PAYMENT_CUTOFF = '2026-12-14T00:00:00+01:00';
+
+export function isTestPayment(p: {
+  is_test?: boolean | null;
+  metadata?: unknown;
+  created_at?: string | null;
+}): boolean {
+  if (p.is_test) return true;
+  const m = p.metadata as { is_test?: unknown } | null | undefined;
+  if (m && (m.is_test === true || m.is_test === 'true')) return true;
+  if (p.created_at && new Date(p.created_at) < new Date(TEST_PAYMENT_CUTOFF)) return true;
+  return false;
+}

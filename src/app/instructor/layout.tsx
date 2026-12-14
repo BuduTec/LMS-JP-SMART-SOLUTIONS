@@ -44,12 +44,12 @@ export default async function InstructorLayout({
   return (
     <div className="min-h-screen flex bg-jplight/50">
       <InstructorSidebar />
-      <div className="flex-1 flex flex-col overflow-x-hidden">
-        <header className="h-16 bg-white border-b border-[#E1EBF5] px-8 flex items-center justify-between">
+      <div className="flex-1 flex flex-col overflow-x-hidden min-w-0">
+        <header className="h-16 bg-white border-b border-[#E1EBF5] pl-14 pr-4 lg:px-8 flex items-center justify-between gap-3">
           <div className="text-sm font-bold text-jpdark">Instructor Console</div>
-          <div className="text-xs text-jpmuted font-medium">{displayName}</div>
+          <div className="text-xs text-jpmuted font-medium truncate">{displayName}</div>
         </header>
-        <main className="flex-1 p-6 sm:p-8">{children}</main>
+        <main className="flex-1 min-w-0 p-4 sm:p-8">{children}</main>
       </div>
     </div>
   );

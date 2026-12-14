@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   Settings,
   LogOut,
+  Menu,
+  X,
 } from 'lucide-react';
 import { signOut } from '@/actions/auth';
 import { BrandLogo } from '@/components/BrandLogo';
@@ -18,6 +20,7 @@ import toast from 'react-hot-toast';
 export function InstructorSidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const [open, setOpen] = useState(false);
 
 
   const navItems = [
@@ -29,15 +32,25 @@ export function InstructorSidebar() {
   ];
 
   return (
-    <aside className="w-64 bg-white border-r border-[#E1EBF5] min-h-screen flex flex-col">
+    <>
+      <button type="button" onClick={() => setOpen(true)} aria-label="Open menu"
+        className="fixed left-4 top-3 z-40 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-jpdark shadow-sm lg:hidden">
+        <Menu className="h-5 w-5" />
+      </button>
+      {open && <div aria-hidden="true" onClick={() => setOpen(false)} className="fixed inset-0 z-40 bg-black/50 lg:hidden" />}
+    <aside className={`fixed inset-y-0 left-0 z-50 flex min-h-screen w-64 max-w-[85vw] flex-col border-r border-[#E1EBF5] bg-white transition-transform duration-300 lg:static lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
       {/* Brand Header */}
-      <div className="p-6 border-b border-[#E1EBF5]">
+      <div className="flex items-start justify-between p-6 border-b border-[#E1EBF5]">
         <Link href="/" className="flex flex-col items-start gap-1.5">
           <BrandLogo className="h-9" />
           <div className="text-[10px] font-bold text-jpblue uppercase tracking-wider">
             Instructor Hub
           </div>
         </Link>
+        <button type="button" onClick={() => setOpen(false)} aria-label="Close menu"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 lg:hidden">
+          <X className="h-5 w-5" />
+        </button>
       </div>
 
       {/* Nav List */}
@@ -49,6 +62,7 @@ export function InstructorSidebar() {
             <Link
               key={item.name}
               href={item.href}
+              onClick={() => setOpen(false)}
               className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all ${
                 isActive
                   ? 'bg-jpblue text-white shadow-sm'
@@ -73,5 +87,6 @@ export function InstructorSidebar() {
         </button></form>
       </div>
     </aside>
+    </>
   );
 }

@@ -42,13 +42,13 @@ export default async function AdminCategoriesPage() {
 
       {/* Categories Table */}
       {categories.length === 0 ? (
-        <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
+        <div className="card-jp overflow-x-auto border border-slate-200 bg-white p-10 text-center">
           <p className="text-sm font-bold text-jpdark">No categories yet</p>
           <p className="text-xs text-jpmuted mt-1">Create the first category above.</p>
         </div>
       ) : (
-        <div className="card-jp overflow-hidden border border-slate-200 bg-white">
-          <table className="w-full text-left text-xs">
+        <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
+          <table className="w-full min-w-[640px] text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Category Name</th>

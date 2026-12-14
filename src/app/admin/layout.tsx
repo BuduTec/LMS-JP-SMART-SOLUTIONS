@@ -62,7 +62,7 @@ export default async function AdminLayout({
             <div className="text-xs text-jpmuted font-medium hidden md:block truncate">{displayName}</div>
           </div>
         </header>
-        <main className="flex-1 p-6 sm:p-8">{children}</main>
+        <main className="flex-1 min-w-0 p-4 sm:p-8">{children}</main>
       </div>
     </div>
   );

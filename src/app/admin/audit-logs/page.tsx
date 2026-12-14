@@ -358,7 +358,7 @@ export default async function AdminAuditLogsPage({
           <p className="mt-1">{queryError}</p>
         </div>
       ) : logs.length === 0 ? (
-        <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
+        <div className="card-jp overflow-x-auto border border-slate-200 bg-white p-10 text-center">
           <p className="text-sm font-bold text-jpdark">
             {hasActiveFilters
               ? 'No audit events match your filters'
@@ -376,7 +376,7 @@ export default async function AdminAuditLogsPage({
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full text-left text-xs">
+          <table className="w-full min-w-[640px] text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Timestamp</th>

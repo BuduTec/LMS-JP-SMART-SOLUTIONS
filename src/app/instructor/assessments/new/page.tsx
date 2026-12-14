@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
+import { canManageAllCourses } from '@/lib/instructor-scope';
 import { NewAssessmentForm } from '@/components/instructor/NewAssessmentForm';
 import { ArrowLeft } from 'lucide-react';
 
@@ -14,11 +15,10 @@ export default async function NewAssessmentPage() {
 
   if (!user) redirect('/login');
 
-  const { data: courses } = await supabase
-    .from('courses')
-    .select('id, title')
-    .eq('instructor_id', user.id)
-    .order('title', { ascending: true });
+  const allCourses = await canManageAllCourses(user.id);
+  let coursesQuery = supabase.from('courses').select('id, title');
+  if (!allCourses) coursesQuery = coursesQuery.eq('instructor_id', user.id);
+  const { data: courses } = await coursesQuery.order('title', { ascending: true });
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
