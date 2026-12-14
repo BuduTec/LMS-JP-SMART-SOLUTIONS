@@ -72,7 +72,7 @@ export default async function InstructorAssessmentsPage({
       </div>
 
       <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-        <table className="w-full min-w-[640px] text-left text-xs">
+        <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
             <tr>
               <th className="p-4 pl-5">Assessment Title</th>
@@ -94,13 +94,13 @@ export default async function InstructorAssessmentsPage({
             ) : (
               rows.map((a: any) => (
                 <tr key={a.id} className="hover:bg-slate-50/70 transition-colors">
-                  <td className="p-4 pl-5 font-bold text-jpdark">{a.title}</td>
-                  <td className="p-4 text-jpmuted">{a.course?.title}</td>
-                  <td className="p-4 font-bold text-emerald-700">{a.pass_mark}%</td>
-                  <td className="p-4 text-jpmuted">
+                  <td data-label="Assessment Title" className="p-4 pl-5 font-bold text-jpdark">{a.title}</td>
+                  <td data-label="Associated Course" className="p-4 text-jpmuted">{a.course?.title}</td>
+                  <td data-label="Pass Mark" className="p-4 font-bold text-emerald-700">{a.pass_mark}%</td>
+                  <td data-label="Time Limit" className="p-4 text-jpmuted">
                     {a.time_limit_minutes ? `${a.time_limit_minutes} mins` : 'No limit'}
                   </td>
-                  <td className="p-4 pr-5 text-right font-bold text-jpdark">
+                  <td data-label="Questions" className="p-4 pr-5 text-right font-bold text-jpdark">
                     {a.questions?.[0]?.count || 0}
                   </td>
                 </tr>

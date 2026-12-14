@@ -184,7 +184,7 @@ export default async function AdminDashboardOverviewPage() {
 
           <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
             {recentPayments && recentPayments.length > 0 ? (
-              <table className="w-full min-w-[640px] text-left text-xs">
+              <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
                   <tr>
                     <th className="p-3.5 pl-4">Student</th>
@@ -196,16 +196,16 @@ export default async function AdminDashboardOverviewPage() {
                 <tbody className="divide-y divide-slate-100">
                   {recentPayments.map((p: any) => (
                     <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="p-3.5 pl-4 font-semibold text-jpdark truncate max-w-[130px]">
+                      <td data-label="Student" className="p-3.5 pl-4 font-semibold text-jpdark truncate max-w-[130px]">
                         {p.student?.full_name || p.student?.email || 'Student'}
                       </td>
-                      <td className="p-3.5 text-jpmuted truncate max-w-[130px]">
+                      <td data-label="Course" className="p-3.5 text-jpmuted truncate max-w-[130px]">
                         {p.course?.title || 'Course'}
                       </td>
-                      <td className="p-3.5 font-bold text-jpdark">
+                      <td data-label="Amount" className="p-3.5 font-bold text-jpdark">
                         {formatCurrency(p.amount, p.currency)}
                       </td>
-                      <td className="p-3.5 pr-4">
+                      <td data-label="Status" className="p-3.5 pr-4">
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                             p.status === 'successful'
@@ -239,7 +239,7 @@ export default async function AdminDashboardOverviewPage() {
 
           <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
             {recentStudents && recentStudents.length > 0 ? (
-              <table className="w-full min-w-[640px] text-left text-xs">
+              <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
                   <tr>
                     <th className="p-3.5 pl-4">Name</th>
@@ -251,12 +251,12 @@ export default async function AdminDashboardOverviewPage() {
                 <tbody className="divide-y divide-slate-100">
                   {recentStudents.map((s: any) => (
                     <tr key={s.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="p-3.5 pl-4 font-semibold text-jpdark truncate max-w-[120px]">
+                      <td data-label="Name" className="p-3.5 pl-4 font-semibold text-jpdark truncate max-w-[120px]">
                         {s.full_name || 'Anonymous'}
                       </td>
-                      <td className="p-3.5 text-jpmuted truncate max-w-[140px]">{s.email}</td>
-                      <td className="p-3.5 text-jpmuted">{formatDate(s.created_at)}</td>
-                      <td className="p-3.5 pr-4">
+                      <td data-label="Email" className="p-3.5 text-jpmuted truncate max-w-[140px]">{s.email}</td>
+                      <td data-label="Joined" className="p-3.5 text-jpmuted">{formatDate(s.created_at)}</td>
+                      <td data-label="Status" className="p-3.5 pr-4">
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             s.is_active

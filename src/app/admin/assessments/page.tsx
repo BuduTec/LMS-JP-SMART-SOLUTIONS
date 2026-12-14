@@ -63,7 +63,7 @@ export default async function AdminAssessmentsPage({ searchParams }: AdminAssess
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Assessment Title</th>
@@ -76,16 +76,16 @@ export default async function AdminAssessmentsPage({ searchParams }: AdminAssess
             <tbody className="divide-y divide-slate-100">
               {assessments.map((a: any) => (
                 <tr key={a.id} className="hover:bg-slate-50/70 transition-colors">
-                  <td className="p-4 pl-5 font-bold text-jpdark flex items-center gap-2">
+                  <td data-label="Assessment Title" className="p-4 pl-5 font-bold text-jpdark flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-jpblue shrink-0" />
                     <span>{a.title}</span>
                   </td>
-                  <td className="p-4 text-jpmuted">{a.course?.title || 'Engineering Masterclass'}</td>
-                  <td className="p-4 font-bold text-emerald-700">{a.pass_mark}%</td>
-                  <td className="p-4 text-jpmuted">
+                  <td data-label="Associated Course" className="p-4 text-jpmuted">{a.course?.title || 'Engineering Masterclass'}</td>
+                  <td data-label="Pass Mark" className="p-4 font-bold text-emerald-700">{a.pass_mark}%</td>
+                  <td data-label="Time Limit" className="p-4 text-jpmuted">
                     {a.time_limit_minutes ? `${a.time_limit_minutes} mins` : 'Untimed'}
                   </td>
-                  <td className="p-4 pr-5 text-right">
+                  <td data-label="Status" className="p-4 pr-5 text-right">
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700">
                       {a.is_published !== false ? 'Published' : 'Draft'}
                     </span>

@@ -22,6 +22,7 @@ import {
   isCourseCurrency,
   type CourseCurrency,
 } from '@/lib/course-prices';
+import { notExpiredFilter } from '@/lib/enrolments';
 
 // Paystack keys required for paid checkout. There is NO simulated
 // payment path in this file (audit C1, fixed 4 Dec 2026): without the
@@ -94,6 +95,52 @@ async function consumeDiscountForPayment(
   }
 }
 
+/**
+ * True when the signed-in user already has a current (active,
+ * unexpired) enrolment in the course. Throws on lookup failure so
+ * callers fail closed instead of risking a duplicate charge.
+ */
+async function findCurrentEnrolment(
+  supabase: Awaited<ReturnType<typeof createClient>> | AdminClient,
+  userId: string,
+  courseId: string
+): Promise<{ id: string; payment_id: string | null } | null> {
+  const { data, error } = await supabase
+    .from('enrolments')
+    .select('id, payment_id')
+    .eq('student_id', userId)
+    .eq('course_id', courseId)
+    .eq('is_active', true)
+    .or(notExpiredFilter())
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+async function hasCurrentEnrolment(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  courseId: string
+): Promise<boolean> {
+  return Boolean(await findCurrentEnrolment(supabase, userId, courseId));
+}
+
+/** Checkout UI guard: is the signed-in user already enrolled? */
+export async function checkAlreadyEnrolled(courseId: string) {
+  getSupabaseConfig();
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { enrolled: false };
+  try {
+    return { enrolled: await hasCurrentEnrolment(supabase, user.id, courseId) };
+  } catch (err) {
+    console.error('Enrolment check failed:', err);
+    return { enrolled: false, error: 'Could not check your enrolment status.' };
+  }
+}
+
 export async function initiatePayment(
   courseId: string,
   discountCode?: string,
@@ -146,6 +193,25 @@ export async function initiatePayment(
   // covers admin callers, for whom RLS would return the row).
   if (course.status !== 'published') {
     return { error: 'This course is not available for enrolment yet.' };
+  }
+
+  // Duplicate-charge guard (14 Dec 2026): a student with a current
+  // enrolment must never be charged again for the same course. This
+  // runs before discount validation and any payment row is created,
+  // and fails closed if the enrolment lookup itself fails.
+  try {
+    if (await hasCurrentEnrolment(supabase, user.id, courseId)) {
+      return {
+        error: 'You are already enrolled in this course.',
+        alreadyEnrolled: true,
+        courseId,
+      };
+    }
+  } catch (err) {
+    console.error('Enrolment check failed at checkout:', err);
+    return {
+      error: 'Could not verify your enrolment status. Please try again.',
+    };
   }
 
   // Resolve the price FIRST, fail closed (Batch 2): no 50000 fallback,
@@ -352,6 +418,22 @@ export async function initiatePayment(
       error:
         'Online payment is not available right now. Please contact support to enrol.',
     };
+  }
+
+  // Supersede older pending checkouts for this course: only the newest
+  // reference should be payable. A superseded reference that was in
+  // fact paid can still be claimed failed -> successful by verify /
+  // webhook, where the duplicate-enrolment guard then applies.
+  try {
+    const adminForPending = await createAdminClient();
+    await adminForPending
+      .from('payments')
+      .update({ status: 'failed' })
+      .eq('student_id', user.id)
+      .eq('course_id', courseId)
+      .eq('status', 'pending');
+  } catch (err) {
+    console.error('Could not supersede pending payments:', err);
   }
 
   // Create pending payment record. The discount use is NOT consumed
@@ -598,6 +680,32 @@ export async function verifyPayment(reference: string) {
     };
   }
 
+  // Duplicate-payment guard: this reference may have been created
+  // before the student enrolled (another payment, manual enrolment,
+  // 100% discount). If a current enrolment already exists from a
+  // different payment, record this charge as successful (money was
+  // taken) but do NOT overwrite the enrolment's payment_id, consume
+  // the discount again, or re-send enrolment mail. Admin is alerted
+  // so the duplicate can be refunded; refunding it then cannot
+  // deactivate the original enrolment.
+  let isDuplicatePayment = false;
+  try {
+    const existingEnrolment = await findCurrentEnrolment(
+      adminSupabase,
+      payment.student_id,
+      payment.course_id
+    );
+    isDuplicatePayment = Boolean(
+      existingEnrolment && existingEnrolment.payment_id !== payment.id
+    );
+  } catch (err) {
+    console.error('Duplicate enrolment check failed:', err);
+    return {
+      error:
+        'Your payment was verified but could not be recorded. Please contact support.',
+    };
+  }
+
   // 3. Claim the payment atomically (Batch 2): only the path that moves
   // pending/failed -> successful fulfils, consumes the discount, and
   // notifies. The loser of a verify/webhook race sees no claimed row.
@@ -618,7 +726,9 @@ export async function verifyPayment(reference: string) {
     .update({
       status: 'successful',
       paystack_transaction_id: paystackTransactionId,
-      metadata: verifiedMetadata,
+      metadata: isDuplicatePayment
+        ? { ...verifiedMetadata, duplicate_enrolment: true }
+        : verifiedMetadata,
       verified_at: new Date().toISOString(),
     })
     .eq('id', payment.id)
@@ -647,6 +757,39 @@ export async function verifyPayment(reference: string) {
       error:
         'Your payment could not be finalised. Please contact support.',
     };
+  }
+
+  if (isDuplicatePayment) {
+    console.error('Duplicate payment for already-enrolled student:', payment.id);
+    await logPaymentEvent({
+      event: 'verified',
+      provider: 'paystack',
+      reference,
+      paymentId: payment.id,
+      amountMinor: amountValidation.verifiedAmountMinor,
+      currency: verifiedCurrency,
+      actorId: payment.student_id,
+      details: { duplicate_enrolment: true, refund_review_required: true },
+    });
+    const { data: dupProfile } = await adminSupabase
+      .from('profiles')
+      .select('email, full_name')
+      .eq('id', payment.student_id)
+      .maybeSingle();
+    await sendAdminPaymentNotificationEmail(
+      {
+        studentName: dupProfile?.full_name || dupProfile?.email || 'Student',
+        studentEmail: dupProfile?.email ?? null,
+        courseTitle: courseRow?.title ?? 'Your course',
+        amount: Number(payment.amount),
+        currency: payment.currency,
+        reference,
+        paymentId: payment.id,
+        timestampIso: new Date().toISOString(),
+      },
+      { userId: payment.student_id, eventKey: `admin:payment:${payment.id}` }
+    );
+    return { success: true, courseId: payment.course_id, duplicate: true };
   }
 
   // 4. Create enrolment (idempotent upsert — safe if the webhook already

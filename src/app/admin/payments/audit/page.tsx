@@ -65,7 +65,7 @@ export default async function PaymentAuditPage({ searchParams }: PaymentAuditPag
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Time</th>
@@ -78,22 +78,22 @@ export default async function PaymentAuditPage({ searchParams }: PaymentAuditPag
             <tbody className="divide-y divide-slate-100">
               {rows.map((e: any) => (
                 <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
-                  <td className="p-4 pl-5 whitespace-nowrap text-jpmuted">
+                  <td data-label="Time" className="p-4 pl-5 whitespace-nowrap text-jpmuted">
                     {new Date(e.created_at).toLocaleString('en-GB')}
                   </td>
-                  <td className="p-4">
+                  <td data-label="Event" className="p-4">
                     <span className="font-bold text-jpdark">{e.event}</span>
                     {e.provider && (
                       <span className="text-jpmuted"> · {e.provider}</span>
                     )}
                   </td>
-                  <td className="p-4 font-mono text-[11px] text-jpdark">
+                  <td data-label="Reference" className="p-4 font-mono text-[11px] text-jpdark">
                     {e.reference || '—'}
                   </td>
-                  <td className="p-4 whitespace-nowrap font-semibold text-jpdark">
+                  <td data-label="Amount" className="p-4 whitespace-nowrap font-semibold text-jpdark">
                     {formatAmount(e.amount_minor, e.currency)}
                   </td>
-                  <td className="p-4 text-jpmuted break-all">
+                  <td data-label="Details" className="p-4 text-jpmuted break-all">
                     {e.details ? JSON.stringify(e.details) : '—'}
                   </td>
                 </tr>

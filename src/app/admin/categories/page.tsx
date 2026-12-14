@@ -48,7 +48,7 @@ export default async function AdminCategoriesPage() {
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Category Name</th>
@@ -62,13 +62,13 @@ export default async function AdminCategoriesPage() {
                 const count = courses.filter((c) => c.category_id === cat.id).length;
                 return (
                   <tr key={cat.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="p-4 pl-5 font-bold text-jpdark flex items-center gap-2">
+                    <td data-label="Category Name" className="p-4 pl-5 font-bold text-jpdark flex items-center gap-2">
                       <FolderTree className="h-4 w-4 text-jpblue" />
                       <span>{cat.name}</span>
                     </td>
-                    <td className="p-4 font-mono text-jpmuted">/{cat.slug}</td>
-                    <td className="p-4 text-jpmuted max-w-md">{cat.description || '—'}</td>
-                    <td className="p-4 text-right pr-5 font-bold text-jpdark">
+                    <td data-label="Slug" className="p-4 font-mono text-jpmuted">/{cat.slug}</td>
+                    <td data-label="Description" className="p-4 text-jpmuted max-w-md">{cat.description || '—'}</td>
+                    <td data-label="Courses" className="p-4 text-right pr-5 font-bold text-jpdark">
                       {count} {count === 1 ? 'course' : 'courses'}
                     </td>
                   </tr>

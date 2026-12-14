@@ -73,7 +73,7 @@ export default async function AdminDiscountsPage({ searchParams }: AdminDiscount
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
+          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Code</th>
@@ -93,30 +93,30 @@ export default async function AdminDiscountsPage({ searchParams }: AdminDiscount
 
                 return (
                   <tr key={code.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="p-4 pl-5 font-bold text-jpdark">
+                    <td data-label="Code" className="p-4 pl-5 font-bold text-jpdark">
                       <span className="px-2 py-1 rounded-md bg-slate-100 font-mono text-[11px] tracking-wide">
                         {code.code}
                       </span>
                     </td>
-                    <td className="p-4 text-jpmuted capitalize">{code.discount_type}</td>
-                    <td className="p-4 font-bold text-jpdark">
+                    <td data-label="Type" className="p-4 text-jpmuted capitalize">{code.discount_type}</td>
+                    <td data-label="Value" className="p-4 font-bold text-jpdark">
                       {code.discount_type === 'percentage'
                         ? `${Number(code.value)}% off`
                         : `${formatCurrency(Number(code.value), 'NGN')} off`}
                     </td>
-                    <td className="p-4 text-jpmuted">
+                    <td data-label="Applies To" className="p-4 text-jpmuted">
                       {code.applies_to === 'course'
                         ? code.course?.title || 'One course'
                         : 'All courses'}
                     </td>
-                    <td className="p-4 text-jpmuted">
+                    <td data-label="Uses" className="p-4 text-jpmuted">
                       {code.used_count}
                       {code.max_uses !== null ? ` / ${code.max_uses}` : ' / ∞'}
                     </td>
-                    <td className="p-4 text-jpmuted">
+                    <td data-label="Valid Until" className="p-4 text-jpmuted">
                       {code.valid_until ? formatDate(code.valid_until) : 'No expiry'}
                     </td>
-                    <td className="p-4">
+                    <td data-label="Status" className="p-4">
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                           code.is_active && !expired && !maxedOut
@@ -127,7 +127,7 @@ export default async function AdminDiscountsPage({ searchParams }: AdminDiscount
                         {code.is_active ? (expired ? 'Expired' : maxedOut ? 'Used up' : 'Active') : 'Inactive'}
                       </span>
                     </td>
-                    <td className="p-4 text-right pr-5 space-x-2">
+                    <td data-label="Actions" className="p-4 text-right pr-5 space-x-2">
                       <InlineActionButton
                         action={toggleDiscountCode.bind(null, code.id, !code.is_active)}
                         className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition-colors ${

@@ -63,7 +63,7 @@ export default async function InstructorStudentsPage({ searchParams }: Instructo
       </div>
 
       <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-        <table className="w-full min-w-[640px] text-left text-xs">
+        <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
             <tr>
               <th className="p-4 pl-5">Student</th>
@@ -84,13 +84,13 @@ export default async function InstructorStudentsPage({ searchParams }: Instructo
             ) : (
               rows.map((e: any) => (
                 <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
-                  <td className="p-4 pl-5">
+                  <td data-label="Student" className="p-4 pl-5">
                     <div className="font-bold text-jpdark">{e.student?.full_name || 'Student'}</div>
                     <div className="text-[11px] text-jpmuted">{e.student?.email}</div>
                   </td>
-                  <td className="p-4 text-jpmuted">{e.student?.phone || '—'}</td>
-                  <td className="p-4 font-semibold text-jpdark">{e.course?.title}</td>
-                  <td className="p-4 pr-5 text-right text-jpmuted">{formatDate(e.enrolled_at)}</td>
+                  <td data-label="Contact" className="p-4 text-jpmuted">{e.student?.phone || '—'}</td>
+                  <td data-label="Enrolled Course" className="p-4 font-semibold text-jpdark">{e.course?.title}</td>
+                  <td data-label="Enrolled At" className="p-4 pr-5 text-right text-jpmuted">{formatDate(e.enrolled_at)}</td>
                 </tr>
               ))
             )}
