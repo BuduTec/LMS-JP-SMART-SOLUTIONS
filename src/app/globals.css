@@ -137,6 +137,9 @@
     overflow-wrap: anywhere;
     text-align: left;
   }
+  .table-cards td[colspan] {
+    text-align: center;
+  }
   .table-cards td[data-label]::before {
     content: attr(data-label);
     display: block;

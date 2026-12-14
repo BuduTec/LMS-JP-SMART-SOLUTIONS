@@ -70,6 +70,7 @@ export default function CheckoutPage() {
   // has access. Server initiatePayment enforces the same rule.
   const [alreadyEnrolled, setAlreadyEnrolled] = useState(false);
   const [checkingEnrolment, setCheckingEnrolment] = useState(true);
+  const [enrolmentCheckError, setEnrolmentCheckError] = useState<string | null>(null);
 
   // Prices the course actually has, from course_prices with the legacy
   // single price as fallback. The student can only pick a currency the
@@ -127,9 +128,13 @@ export default function CheckoutPage() {
     let cancelled = false;
     checkAlreadyEnrolled(courseId)
       .then((result) => {
-        if (!cancelled && result.enrolled) setAlreadyEnrolled(true);
+        if (cancelled) return;
+        if (result.enrolled) setAlreadyEnrolled(true);
+        else if ('error' in result && result.error) setEnrolmentCheckError(result.error);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) setEnrolmentCheckError('Could not check your enrolment status.');
+      })
       .finally(() => {
         if (!cancelled) setCheckingEnrolment(false);
       });
@@ -142,11 +147,11 @@ export default function CheckoutPage() {
   // currency — has loaded, so the discount is validated in the right one)
   useEffect(() => {
     const code = searchParams.get('code');
-    if (code && course && !appliedDiscount) {
+    if (code && course && !appliedDiscount && !alreadyEnrolled && !checkingEnrolment) {
       setDiscountCode(code);
       handleApplyDiscount(code);
     }
-  }, [course]);
+  }, [course, alreadyEnrolled, checkingEnrolment]);
 
   const handleApplyDiscount = async (code?: string) => {
     const codeToValidate = code || discountCode;
@@ -536,6 +541,7 @@ export default function CheckoutPage() {
                     processing ||
                     initiating ||
                     checkingEnrolment ||
+                    Boolean(enrolmentCheckError) ||
                     !hasAvailablePrice
                   }
                 >
@@ -563,6 +569,12 @@ export default function CheckoutPage() {
                   )}
                 </Button>
 
+                {enrolmentCheckError && (
+                  <p className="text-sm text-red-600 text-center">
+                    {enrolmentCheckError} Please refresh the page before paying,
+                    so you are not charged twice.
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground text-center">
                   Your payment is processed securely by Paystack. You will be
                   enrolled automatically once your payment is verified.

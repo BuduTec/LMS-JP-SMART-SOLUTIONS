@@ -11,6 +11,7 @@ import { resolveCoursePrice, isCourseCurrency } from '@/lib/course-prices';
 import { logPaymentEvent } from '@/lib/payment-audit';
 import { notifyUsers } from '@/lib/notifications';
 import { incrementDiscountCodeUse } from '@/actions/discount';
+import { notExpiredFilter } from '@/lib/enrolments';
 import {
   sendAdminPaymentNotificationEmail,
   sendEnrolmentEmail,
@@ -212,6 +213,25 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ received: true });
       }
 
+      // Duplicate-payment guard (see verifyPayment): a reference
+      // created before enrolment must not overwrite the enrolment's
+      // payment_id or consume the discount again.
+      const { data: existingEnrolment, error: enrolLookupError } = await supabase
+        .from('enrolments')
+        .select('id, payment_id')
+        .eq('student_id', payment.student_id)
+        .eq('course_id', payment.course_id)
+        .eq('is_active', true)
+        .or(notExpiredFilter())
+        .maybeSingle();
+      if (enrolLookupError) {
+        console.error('[webhook] Duplicate enrolment check failed:', enrolLookupError);
+        return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+      }
+      const isDuplicatePayment = Boolean(
+        existingEnrolment && existingEnrolment.payment_id !== payment.id
+      );
+
       // Atomic claim (Batch 2): only the path that moves
       // pending/failed -> successful fulfils. A DB error returns 500
       // so Paystack retries; losing the race returns 200.
@@ -230,7 +250,9 @@ export async function POST(request: NextRequest) {
           status: 'successful',
           paystack_transaction_id:
             data.id !== undefined && data.id !== null ? String(data.id) : null,
-          metadata: verifiedMetadata,
+          metadata: isDuplicatePayment
+            ? { ...verifiedMetadata, duplicate_enrolment: true }
+            : verifiedMetadata,
           verified_at: new Date().toISOString(),
         })
         .eq('id', payment.id)
@@ -243,6 +265,39 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
       }
       if (!claimed) {
+        return NextResponse.json({ received: true });
+      }
+
+      if (isDuplicatePayment) {
+        console.error('[webhook] Duplicate payment for already-enrolled student:', payment.id);
+        await logPaymentEvent({
+          event: 'webhook_fulfilled',
+          provider: 'paystack',
+          reference,
+          paymentId: payment.id,
+          amountMinor: amountValidation.verifiedAmountMinor,
+          currency: data.currency ?? null,
+          actorId: payment.student_id,
+          details: { duplicate_enrolment: true, refund_review_required: true },
+        });
+        const { data: dupProfile } = await supabase
+          .from('profiles')
+          .select('email, full_name')
+          .eq('id', payment.student_id)
+          .maybeSingle();
+        await sendAdminPaymentNotificationEmail(
+          {
+            studentName: dupProfile?.full_name || dupProfile?.email || 'Student',
+            studentEmail: dupProfile?.email ?? null,
+            courseTitle: courseRow?.title || 'your course',
+            amount: Number(payment.amount),
+            currency: payment.currency,
+            reference,
+            paymentId: payment.id,
+            timestampIso: new Date().toISOString(),
+          },
+          { userId: payment.student_id, eventKey: `admin:payment:${payment.id}` }
+        );
         return NextResponse.json({ received: true });
       }
 
