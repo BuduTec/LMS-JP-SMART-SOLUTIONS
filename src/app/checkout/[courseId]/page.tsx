@@ -84,6 +84,42 @@ export default function CheckoutPage() {
   // Transient failures (rate limit, network) are NOT recorded here —
   // Pay still sends the code and the server re-validates it.
   const [rejectedDiscountKey, setRejectedDiscountKey] = useState<string | null>(null);
+  // Session cache of discount validations, keyed "CURRENCY:CODE".
+  // validateDiscountCodeAction is rate-limited to 10 checks / 10 min
+  // per user (anti-guessing), and every currency switch re-validates —
+  // toggling USD<->NGN a few times would burn the whole budget on a
+  // code already proven in that currency and lock the student out.
+  // Cached results are display-only: initiatePayment re-validates the
+  // code server-side in the charge currency before any amount is set,
+  // so a stale cache can never change what is charged. Definitive
+  // rejections are cached too (fixed-NGN code toggled into USD), but
+  // only currency switches read them — an explicit Apply tap always
+  // re-checks with the server. Rate-limit/transient errors are never
+  // cached.
+  const discountValidationCache = useRef(
+    new Map<string, { discountCode?: any; error?: string }>()
+  );
+  const discountCacheKey = (code: string, curr: CourseCurrency) =>
+    `${curr}:${code.trim().toUpperCase().replace(/\s+/g, '')}`;
+  const validateDiscountCached = async (
+    code: string,
+    curr: CourseCurrency,
+    allowCachedRejection: boolean
+  ) => {
+    const key = discountCacheKey(code, curr);
+    const cached = discountValidationCache.current.get(key);
+    if (cached && (cached.discountCode || allowCachedRejection)) {
+      return cached;
+    }
+    const result = await validateDiscountCodeAction(code, courseId, curr);
+    if (
+      result.discountCode ||
+      (result.error && !result.error.startsWith('Too many attempts'))
+    ) {
+      discountValidationCache.current.set(key, result);
+    }
+    return result;
+  };
 
   // Prices the course actually has, from course_prices with the legacy
   // single price as fallback. The student can only pick a currency the
@@ -116,11 +152,7 @@ export default function CheckoutPage() {
     }
     setValidatingDiscount(true);
     try {
-      const result = await validateDiscountCodeAction(
-        codeToRevalidate,
-        courseId,
-        next
-      );
+      const result = await validateDiscountCached(codeToRevalidate, next, true);
       if (seq !== discountValidationSeq.current) return;
       if (result.error) {
         toast.error(result.error);
@@ -229,7 +261,11 @@ export default function CheckoutPage() {
     const currencyAtStart = currency;
     setValidatingDiscount(true);
     try {
-      const result = await validateDiscountCodeAction(codeToValidate, courseId, currencyAtStart);
+      const result = await validateDiscountCached(
+        codeToValidate,
+        currencyAtStart,
+        false
+      );
       if (seq !== discountValidationSeq.current) return;
       if (result.error) {
         toast.error(result.error);
