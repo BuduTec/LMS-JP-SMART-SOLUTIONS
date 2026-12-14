@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { buildYouTubeEmbedUrl } from '@/lib/youtube';
+import { buildYouTubeEmbedUrl, isValidYouTubeVideoId } from '@/lib/youtube';
 import { notExpiredFilter } from '@/lib/enrolments';
 
 /**
@@ -118,7 +118,10 @@ export async function GET(request: NextRequest) {
 
   // 4. Fail closed: no YouTube video attached, no video access.
   const videoId = lesson.video_youtube_id;
-  if (!videoId) {
+  // Server-side ID validation: a malformed stored value (bad paste, legacy
+  // row, tampered data) must fail closed exactly like a missing video,
+  // never be interpolated into an embed URL.
+  if (!videoId || !isValidYouTubeVideoId(videoId)) {
     return NextResponse.json(
       { error: 'No video has been attached to this lesson yet' },
       { status: 404 }
