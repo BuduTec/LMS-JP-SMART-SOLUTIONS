@@ -21,17 +21,25 @@ WHERE l.id = lp.lesson_id AND lp.completed = true AND lp.coverage_percent < 100;
 
 -- Backfill incomplete rows with approximate prior credit [0, min(position, watch)],
 -- capped below the completion threshold so nobody auto-completes from estimates.
+-- NOTE: no LATERAL here — a LATERAL in an UPDATE's FROM cannot reference
+-- the UPDATE target table (lp), only preceding FROM items.
 UPDATE public.lesson_progress lp
-SET watched_ranges = jsonb_build_array(jsonb_build_array(0, credit.seconds)),
-    coverage_seconds = credit.seconds,
+SET watched_ranges = jsonb_build_array(jsonb_build_array(0,
+      LEAST(COALESCE(lp.last_position_seconds,0),
+            COALESCE(lp.watch_duration_seconds,0)))),
+    coverage_seconds = LEAST(COALESCE(lp.last_position_seconds,0),
+                             COALESCE(lp.watch_duration_seconds,0)),
     coverage_percent = CASE WHEN COALESCE(l.video_duration_seconds,0) > 0
-      THEN LEAST(89.99, round(100.0 * credit.seconds / l.video_duration_seconds, 2))
+      THEN LEAST(89.99, round(100.0 *
+        LEAST(COALESCE(lp.last_position_seconds,0),
+              COALESCE(lp.watch_duration_seconds,0))
+        / l.video_duration_seconds, 2))
       ELSE 0 END
-FROM public.lessons l,
-LATERAL (SELECT LEAST(COALESCE(lp.last_position_seconds,0),
-                      COALESCE(lp.watch_duration_seconds,0)) AS seconds) credit
+FROM public.lessons l
 WHERE l.id = lp.lesson_id AND lp.completed = false
-  AND credit.seconds > 0 AND lp.watched_ranges = '[]'::jsonb;
+  AND LEAST(COALESCE(lp.last_position_seconds,0),
+            COALESCE(lp.watch_duration_seconds,0)) > 0
+  AND lp.watched_ranges = '[]'::jsonb;
 
 -- Students must not write progress directly (they could set completed/coverage
 -- via PostgREST under the old own-write policies). Writes go through the
