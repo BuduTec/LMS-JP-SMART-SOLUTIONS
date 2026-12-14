@@ -146,6 +146,10 @@ export function VideoPlayer({
   const isPlayingRef = useRef<boolean>(false);
   const scrubbingRef = useRef(false);
   const pendingPlayRef = useRef(false);
+  // Hydrogen debug: guard resume position + rapid toggles.
+  const hasStartedRef = useRef(false);
+  const lastToggleAtRef = useRef(0);
+  const desiredPlayingRef = useRef<boolean | null>(null);
 
   useEffect(() => {
     try {
@@ -325,6 +329,8 @@ export function VideoPlayer({
       setBuffering(state === 3);
       setEnded(state === 0);
       if (state === 1) {
+        hasStartedRef.current = true;
+        desiredPlayingRef.current = true;
         setPlaying(true);
         // Best-effort quality hint (legacy API, may be ignored).
         if (qualityRef.current !== 'auto') {
@@ -405,8 +411,16 @@ export function VideoPlayer({
           Number.isFinite(info.currentTime) &&
           info.currentTime >= 0
         ) {
-          currentPositionRef.current = info.currentTime;
-          if (!scrubbingRef.current) setCurrentTime(info.currentTime);
+          // Resume guard: early infoDelivery reports 0 before the
+          // start= offset applies; don't clobber a saved resume point.
+          const resumeClobber =
+            !hasStartedRef.current &&
+            initialPosition > 5 &&
+            info.currentTime < 1;
+          if (!resumeClobber) {
+            currentPositionRef.current = info.currentTime;
+            if (!scrubbingRef.current) setCurrentTime(info.currentTime);
+          }
         }
         if (
           typeof info.duration === 'number' &&
@@ -463,7 +477,7 @@ export function VideoPlayer({
       }
       void sendProgress(true);
     };
-  }, [embedUrl, applyPlayerState, command, sendListeningHandshake, sendProgress]);
+  }, [embedUrl, applyPlayerState, command, sendListeningHandshake, sendProgress, initialPosition]);
 
   // Track wrapper fullscreen state.
   useEffect(() => {
@@ -551,24 +565,35 @@ export function VideoPlayer({
   }, [pseudoFullscreen]);
 
   const togglePlay = useCallback(() => {
+    // Rapid-toggle guard: state lags postMessage, so double taps could
+    // send play+play. Debounce + optimistic desired state.
+    const now = Date.now();
+    if (now - lastToggleAtRef.current < 300) return;
+    lastToggleAtRef.current = now;
     if (ended) {
+      hasStartedRef.current = true;
+      desiredPlayingRef.current = true;
+      setPlaying(true);
       command('seekTo', [0, true]);
       command('playVideo');
       setEnded(false);
       return;
     }
     if (!ready && !playing) {
-      // Player not loaded yet: queue the tap instead of losing it;
-      // a second tap cancels the queued play.
       pendingPlayRef.current = !pendingPlayRef.current;
       return;
     }
-    command(playing ? 'pauseVideo' : 'playVideo');
+    const current = desiredPlayingRef.current ?? playing;
+    const next = !current;
+    desiredPlayingRef.current = next;
+    setPlaying(next);
+    command(next ? 'playVideo' : 'pauseVideo');
   }, [command, ended, playing, ready]);
 
   const seekTo = useCallback(
     (seconds: number) => {
       const target = Math.max(0, duration > 0 ? Math.min(seconds, duration) : seconds);
+      hasStartedRef.current = true;
       command('seekTo', [target, true]);
       currentPositionRef.current = target;
       setCurrentTime(target);
