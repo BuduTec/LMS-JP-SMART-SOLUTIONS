@@ -16,9 +16,11 @@ type ActionState = { error?: string; success?: string } | null;
 export function NotificationPreferencesForm({
   notifyOnReply,
   notifyOnAnnouncement,
+  emailBroadcastOptIn = false,
 }: {
   notifyOnReply: boolean;
   notifyOnAnnouncement: boolean;
+  emailBroadcastOptIn?: boolean;
 }) {
   const [state, formAction, isPending] = useActionState(updateNotificationPreferences, null as ActionState);
 
@@ -50,8 +52,18 @@ export function NotificationPreferencesForm({
             />
             <span>Notify me about new Academy announcements</span>
           </label>
+          <label className="flex items-center gap-2 text-sm font-semibold text-jpdark cursor-pointer">
+            <input
+              type="checkbox"
+              name="email_broadcast_opt_in"
+              defaultChecked={emailBroadcastOptIn}
+              className="h-4 w-4 accent-[#0B5FFF]"
+            />
+            <span>Email me Academy news and course updates (optional, off by default)</span>
+          </label>
           <p className="text-[11px] text-jpmuted">
             Important administrative and moderation notices are always sent, regardless of these settings.
+            Broadcast emails only ever go to students who tick the box above; untick it any time to opt out.
           </p>
           {state?.error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">

@@ -45,6 +45,12 @@ export default async function NotificationsPage({ searchParams }: NotificationsP
     .eq('user_id', user.id)
     .maybeSingle();
 
+  const { data: broadcastPrefs } = await supabase
+    .from('notification_preferences')
+    .select('email_broadcast_opt_in')
+    .eq('user_id', user.id)
+    .maybeSingle();
+
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       <div>
@@ -57,6 +63,7 @@ export default async function NotificationsPage({ searchParams }: NotificationsP
       <NotificationPreferencesForm
         notifyOnReply={prefs?.notify_on_reply ?? true}
         notifyOnAnnouncement={prefs?.notify_on_announcement ?? true}
+        emailBroadcastOptIn={broadcastPrefs?.email_broadcast_opt_in ?? false}
       />
 
       <div className="space-y-3">

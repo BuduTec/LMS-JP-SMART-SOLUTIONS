@@ -8,6 +8,7 @@ import {
   BookOpen,
   Users,
   CheckCircle2,
+  ClipboardCheck,
   Settings,
   LogOut,
   Menu,
@@ -28,6 +29,7 @@ export function InstructorSidebar() {
     { name: 'My Courses', href: '/instructor/courses', icon: BookOpen },
     { name: 'My Students', href: '/instructor/students', icon: Users },
     { name: 'Assessments', href: '/instructor/assessments', icon: CheckCircle2 },
+    { name: 'Assignments & Grading', href: '/instructor/assignments', icon: ClipboardCheck },
     { name: 'Account', href: '/instructor/account', icon: Settings },
   ];
 
