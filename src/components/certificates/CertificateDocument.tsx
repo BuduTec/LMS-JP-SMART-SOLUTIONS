@@ -7,7 +7,6 @@ export interface CertificateDocumentData {
   durationText?: string | null;
   topics?: string[] | null;
   issuedAt: string;
-  serial: string | null;
   certificateId: string;
 }
 
