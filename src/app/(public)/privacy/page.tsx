@@ -1,5 +1,6 @@
 import React from 'react';
 import { SITE_CONFIG } from '@/lib/constants';
+import { isAnalyticsEnabled } from '@/lib/analytics';
 
 export const metadata = {
   title: 'Privacy Policy | JP Smart Solutions Academy',
@@ -52,8 +53,66 @@ export default function PrivacyPage() {
             </p>
           </section>
 
+          {/*
+            DRAFT copy for GTM Phase 1 — requires Jesse Ekwe's approval
+            before NEXT_PUBLIC_GTM_ID is set in production. The section
+            renders only when analytics are enabled, so the policy never
+            describes cookies that are not actually in use. Every claim
+            below matches the implementation in src/lib/analytics.ts and
+            src/components/analytics/GtmConsent.tsx; if either changes,
+            update this copy in the same change.
+          */}
+          {isAnalyticsEnabled() && (
+            <section className="space-y-2" id="cookies">
+              <h2 className="text-base font-bold text-jpdark">5. Cookies &amp; Analytics</h2>
+              <p>
+                <strong>Essential cookies</strong> are required to sign you in,
+                keep your session secure and remember your cookie choice. They
+                are always on because the Academy cannot function without them.
+              </p>
+              <p>
+                <strong>Analytics cookies</strong> are optional and off by
+                default. Only after you click &quot;Accept&quot; on our cookie
+                banner — including on an earlier visit, until your choice
+                expires or you withdraw it — do we load Google Tag Manager and
+                Google Analytics (provided by Google) on our public pages,
+                such as the home page, course list and course pages, to
+                understand which courses people view. Analytics never runs on
+                student, lesson, checkout, account, admin, sign-in or
+                certificate-verification pages.
+              </p>
+              <p>
+                When analytics runs, Google receives your IP address, device
+                and browser information, the public page visited and a random
+                cookie identifier that distinguishes browsers, and may derive
+                an approximate location from your IP address. On course pages
+                the event also includes the course identifier, its price and
+                currency. We do not send Google your name, email address,
+                phone number, password, payment reference or anything you
+                type into a form, and page addresses are stripped of query
+                strings before they are sent. We do not use advertising or
+                remarketing cookies, and we do not sell personal data.
+              </p>
+              <p>
+                Because Google is our analytics processor, analytics data may
+                be processed on Google servers outside Nigeria. Your cookie
+                choice is stored for 180 days, after which we will ask again.
+                You can change or withdraw your consent at any time using the
+                &quot;Cookie Settings&quot; link in the footer of our public
+                pages; withdrawing consent stops analytics from that point
+                and deletes the analytics cookies from your browser, but it
+                does not delete analytics data already collected — contact us
+                below to exercise your data rights over that data. Rejecting
+                analytics does not affect your access to any course or
+                feature.
+              </p>
+            </section>
+          )}
+
           <section className="space-y-2">
-            <h2 className="text-base font-bold text-jpdark">5. Contact Us</h2>
+            <h2 className="text-base font-bold text-jpdark">
+              {isAnalyticsEnabled() ? '6' : '5'}. Contact Us
+            </h2>
             <p>
               If you have any questions or data access requests under the Nigeria Data Protection Act, please contact our Data Protection Officer at: <strong>{SITE_CONFIG.contact.email}</strong> or visit our office at {SITE_CONFIG.contact.address}.
             </p>

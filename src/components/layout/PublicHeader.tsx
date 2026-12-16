@@ -75,6 +75,7 @@ export function PublicHeader() {
         <div className="hidden md:flex items-center gap-3">
           <Link
             href="/login"
+            prefetch={false}
             className="text-sm font-semibold text-jpdark hover:text-jpblue px-3 py-2 transition-colors"
           >
             Log In
@@ -116,6 +117,7 @@ export function PublicHeader() {
           <div className="pt-4 border-t border-[#E1EBF5] flex flex-col gap-2.5">
             <Link
               href="/login"
+              prefetch={false}
               onClick={() => setMobileMenuOpen(false)}
               className="btn-outline w-full text-center"
             >
