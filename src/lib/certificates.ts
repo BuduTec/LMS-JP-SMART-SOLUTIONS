@@ -4,10 +4,25 @@ import { sendCertificateIssuedEmail } from '@/lib/email';
 
 const MAX_CERT_NUMBER_RETRIES = 4;
 
+/**
+ * Provisional certificate ID supplied on insert.
+ *
+ * The serial is assigned by the database sequence (starting at 36,
+ * continuing Jesse's manual S/N. 035), so the app cannot know it here.
+ * The BEFORE INSERT trigger in migration 20261217000001 rewrites this
+ * value to the final printed/verified form
+ * JP-CERT-YYYY-036-XXXXXXXX, embedding the assigned serial and keeping
+ * this 8-character alphanumeric token as the unguessable suffix.
+ * Apply that migration before/with deploying this code.
+ */
 export function generateCertificateNumber(): string {
   const year = new Date().getFullYear();
-  const token = randomBytes(5).toString('hex').toUpperCase();
+  const token = randomBytes(4).toString('hex').toUpperCase();
   return `JP-CERT-${year}-${token}`;
+}
+
+export function formatCertificateId(year: number, serial: number, token: string): string {
+  return `JP-CERT-${year}-${String(serial).padStart(3, '0')}-${token.toUpperCase()}`;
 }
 
 export function classifyCertificateUniqueError(error: {

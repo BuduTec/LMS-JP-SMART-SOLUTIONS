@@ -16,7 +16,8 @@ interface VerifyCertificatePageProps {
 }
 
 export default async function VerifyCertificatePage({ params }: VerifyCertificatePageProps) {
-  const { number } = await params;
+  const { number: rawNumber } = await params;
+  const number = decodeURIComponent(rawNumber).trim().toUpperCase();
   const supabase = await createAdminClient();
 
   const { data: cert } = await supabase

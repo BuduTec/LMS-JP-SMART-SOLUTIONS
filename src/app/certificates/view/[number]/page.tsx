@@ -8,17 +8,18 @@ export const dynamic = 'force-dynamic';
 
 export default async function CertificateViewPage({ params }: { params: Promise<{ number: string }> }) {
   const { number } = await params;
+  const certificateId = decodeURIComponent(number).trim().toUpperCase();
   const supabase = await createAdminClient();
   const { data: cert } = await supabase
     .from('certificates')
     .select('*, student:profiles(full_name), course:courses(title, duration_text, learning_objectives)')
-    .eq('certificate_number', number)
+    .eq('certificate_number', certificateId)
     .maybeSingle();
 
   if (!cert || cert.is_valid !== true || cert.revoked_at) notFound();
 
   const serialRaw = (cert as { serial_number?: number | null }).serial_number;
-  const serial = serialRaw ? String(serialRaw).padStart(3, '0') : cert.certificate_number;
+  const serial = serialRaw ? String(serialRaw).padStart(3, '0') : null;
 
   return (
     <main className="min-h-screen bg-slate-100 py-8 px-4 print:bg-white print:p-0">
@@ -37,6 +38,7 @@ export default async function CertificateViewPage({ params }: { params: Promise<
             topics: cert.course?.learning_objectives,
             issuedAt: cert.issued_at,
             serial,
+            certificateId: cert.certificate_number,
           }}
         />
       </div>
