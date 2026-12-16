@@ -545,14 +545,17 @@ CREATE POLICY course_images_public_catalogue ON public.course_images FOR SELECT
 -- 6c. get_my_role() returned the role of a deactivated account (and had
 --     no search_path). No app/policy caller today; make it active-only
 --     so a future caller cannot resurrect deactivated staff access.
+-- Live drift: live get_my_role() returns text (profiles.role is text live,
+-- not the user_role enum in repo migrations); CREATE OR REPLACE cannot
+-- change return type, so match live text and cast explicitly.
 CREATE OR REPLACE FUNCTION public.get_my_role()
-RETURNS public.user_role
+RETURNS text
 LANGUAGE sql
 SECURITY DEFINER
 STABLE
 SET search_path = public, pg_temp
 AS $$
-  SELECT role FROM public.profiles
+  SELECT role::text FROM public.profiles
    WHERE id = auth.uid() AND is_active IS TRUE;
 $$;
 
