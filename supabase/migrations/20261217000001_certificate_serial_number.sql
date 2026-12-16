@@ -10,9 +10,13 @@ create sequence if not exists public.certificates_serial_number_seq
   start with 36
   increment by 1;
 
+-- Add the column WITHOUT a default first. nextval() is volatile, so
+-- ADD COLUMN ... DEFAULT nextval(...) would evaluate it for every
+-- existing row (table rewrite), backfilling them with 36, 37, ... and
+-- consuming the sequence. Adding it bare leaves existing rows NULL;
+-- SET DEFAULT afterwards only affects future inserts.
 alter table public.certificates
-  add column if not exists serial_number bigint
-    default nextval('public.certificates_serial_number_seq');
+  add column if not exists serial_number bigint;
 
 alter sequence public.certificates_serial_number_seq
   owned by public.certificates.serial_number;
