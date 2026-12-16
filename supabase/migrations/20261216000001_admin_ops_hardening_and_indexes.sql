@@ -4,6 +4,59 @@
 -- Verified against:
 --   * supabase/migrations/20261102000001_create_core_schema.sql
 --   * supabase/migrations/20261212000005_audit_log_hardening.sql (audit_logs indexes already present)
+--
+-- Live-schema correction (16 Dec 2026, after ERROR: column is_published
+-- does not exist): live public.courses has status (course_status:
+-- draft/published/coming_soon/archived), price + currency, and per-currency
+-- rows in public.course_prices. It has NO is_published, price_jpy or
+-- price_usd column, so no statement below references them on courses;
+-- course publication is always courses.status. is_published belongs only
+-- to modules/lessons/assessments; section 0 ensures those columns exist
+-- (live drift guard) before any policy/function references them, and all
+-- references are table-qualified so Postgres cannot resolve them against
+-- courses.
+
+
+-- =============================================================================
+-- 0. Live-drift guard: is_published on modules/lessons/assessments only.
+-- If a column is missing live, add it and backfill existing rows as
+-- published (they were visible before; defaulting them to draft would
+-- hide live curriculum), then set the draft default for new rows.
+-- Lessons may carry the legacy `published` flag; copy it when present.
+-- =============================================================================
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema='public' AND table_name='modules'
+                   AND column_name='is_published') THEN
+    ALTER TABLE public.modules ADD COLUMN is_published BOOLEAN;
+    UPDATE public.modules SET is_published = TRUE;
+    ALTER TABLE public.modules ALTER COLUMN is_published SET DEFAULT FALSE;
+    ALTER TABLE public.modules ALTER COLUMN is_published SET NOT NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema='public' AND table_name='lessons'
+                   AND column_name='is_published') THEN
+    ALTER TABLE public.lessons ADD COLUMN is_published BOOLEAN;
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema='public' AND table_name='lessons'
+                 AND column_name='published') THEN
+      EXECUTE 'UPDATE public.lessons SET is_published = COALESCE(published, TRUE)';
+    ELSE
+      UPDATE public.lessons SET is_published = TRUE;
+    END IF;
+    ALTER TABLE public.lessons ALTER COLUMN is_published SET DEFAULT FALSE;
+    ALTER TABLE public.lessons ALTER COLUMN is_published SET NOT NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema='public' AND table_name='assessments'
+                   AND column_name='is_published') THEN
+    ALTER TABLE public.assessments ADD COLUMN is_published BOOLEAN;
+    UPDATE public.assessments SET is_published = TRUE;
+    ALTER TABLE public.assessments ALTER COLUMN is_published SET DEFAULT FALSE;
+    ALTER TABLE public.assessments ALTER COLUMN is_published SET NOT NULL;
+  END IF;
+END $$;
 
 -- =============================================================================
 -- 1. Search Trigram Extension & Indexes (pg_trgm + GIN)
@@ -391,7 +444,7 @@ CREATE POLICY "assessments_enrolled" ON public.assessments
   FOR SELECT TO authenticated
   USING (
     public.is_admin()
-    OR (is_published = true AND public.is_enrolled(course_id))
+    OR (assessments.is_published = true AND public.is_enrolled(assessments.course_id))
     OR (public.is_instructor_or_admin() AND EXISTS (SELECT 1 FROM public.courses c
                WHERE c.id = course_id AND c.instructor_id = auth.uid()))
   );
@@ -459,6 +512,21 @@ CREATE POLICY "moderators_admin_instructor_read" ON public.community_moderators
          OR (public.is_instructor_or_admin() AND EXISTS (
                SELECT 1 FROM public.courses c
                WHERE c.id = course_id AND c.instructor_id = auth.uid())));
+
+-- modules_enrolled_or_admin (20261102000002) referenced unqualified
+-- is_published inside a courses EXISTS; courses has status, not
+-- is_published. Recreate fully qualified: module published + course
+-- status published for the public branch.
+DROP POLICY IF EXISTS "modules_enrolled_or_admin" ON public.modules;
+CREATE POLICY "modules_enrolled_or_admin" ON public.modules
+  FOR SELECT TO authenticated
+  USING (
+    public.is_admin()
+    OR public.is_enrolled(modules.course_id)
+    OR (modules.is_published = true AND EXISTS (
+          SELECT 1 FROM public.courses c
+          WHERE c.id = modules.course_id AND c.status = 'published'))
+  );
 DROP POLICY IF EXISTS course_images_public_catalogue ON public.course_images;
 CREATE POLICY course_images_public_catalogue ON public.course_images FOR SELECT
   USING (
