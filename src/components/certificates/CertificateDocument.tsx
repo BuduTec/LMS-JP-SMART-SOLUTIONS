@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import { CERT_HEADER, CERT_ORNAMENT, CERT_SEAL, CERT_SIGNATURE } from './certificate-assets';
 
 export interface CertificateDocumentData {
@@ -32,7 +33,12 @@ export function formatCertificateDate(value: string) {
  * block, gold ornament/title, seal, Director signature, RC + S/N.
  * Only the variable fields change.
  */
-export function CertificateDocument({ data }: { data: CertificateDocumentData }) {
+export async function CertificateDocument({ data }: { data: CertificateDocumentData }) {
+  const verifyUrl = `https://academy.jpsmartsolutions.com/certificates/verify/${encodeURIComponent(data.certificateId)}`;
+  const qrDataUrl = await QRCode.toDataURL(verifyUrl, {
+    errorCorrectionLevel: 'M', margin: 1, width: 320,
+    color: { dark: '#111111', light: '#ffffff' },
+  });
   const topics = (data.topics || []).map((t) => t.trim().replace(/\.+$/, '')).filter(Boolean).slice(0, 8);
   const duration = data.durationText?.trim();
   const showDuration = !!duration && !/self[- ]paced/i.test(duration);
@@ -75,6 +81,9 @@ export function CertificateDocument({ data }: { data: CertificateDocumentData })
         .cert-sign{position:absolute;right:20%;bottom:16.5%;width:14.5%}
         .cert-sign-line{position:absolute;right:19.5%;bottom:15.6%;width:15.5%;border-top:.14cqw solid #666}
         .cert-director{position:absolute;right:23.2%;bottom:11.8%;color:#666;font-size:1.55cqw}
+        .cert-qr{position:absolute;left:10.5%;bottom:9%;width:9.5%;text-align:center}
+        .cert-qr img{width:100%;display:block}
+        .cert-qr span{display:block;margin-top:.3cqw;font-size:.85cqw;font-weight:600;letter-spacing:.08cqw;color:#666}
         @media print{html,body{height:100%;overflow:hidden}body *{visibility:hidden}.cert-wrap,.cert-wrap *{visibility:visible}.cert-wrap{position:absolute;inset:0;width:100%}@page{size:A4 landscape;margin:0}}
       `}</style>
       <div className="cert" aria-label={`Certificate of Completion for ${data.studentName}`}>
@@ -91,6 +100,11 @@ export function CertificateDocument({ data }: { data: CertificateDocumentData })
         <div className="cert-name-line" />
         <div className="cert-recognition">{recognition}</div>
         <div className="cert-course" style={{ fontSize: `${courseSize}cqw` }}>{courseLine}</div>
+        <div className="cert-qr">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={qrDataUrl} alt={`QR code to verify certificate ${data.certificateId}`} />
+          <span>SCAN TO VERIFY</span>
+        </div>
         <div className="cert-rc">
           RC: 8590354
           {data.serial ? <><br />S/N. {data.serial}</> : null}
