@@ -44,8 +44,8 @@ create unique index if not exists certificates_serial_number_key
   on public.certificates (serial_number);
 
 -- Final certificate ID: JP-CERT-YYYY-036-XXXXXXXX.
--- The serial segment is the same number printed as S/N. on the
--- certificate; the 8-character alphanumeric suffix keeps the public
+-- The serial segment is the unique sequence number embedded in the
+-- printed certificate ID; the 8-character suffix keeps the public
 -- verification ID unguessable. The app supplies a provisional
 -- JP-CERT-YYYY-XXXXXXXX value because it cannot know the sequence
 -- value before insert; this trigger embeds the assigned serial.

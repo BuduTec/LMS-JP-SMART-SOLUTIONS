@@ -30,7 +30,7 @@ export function formatCertificateDate(value: string) {
 /**
  * Exact design/structure from Jesse Ekwe's sample certificate
  * (035-_Engr_Stephen.pdf): A4 landscape, blue notched border, JP header
- * block, gold ornament/title, seal, Director signature, RC + S/N.
+ * block, gold ornament/title, seal, Director signature, RC + unique ID + QR.
  * Only the variable fields change.
  */
 export async function CertificateDocument({ data }: { data: CertificateDocumentData }) {
@@ -107,7 +107,6 @@ export async function CertificateDocument({ data }: { data: CertificateDocumentD
         </div>
         <div className="cert-rc">
           RC: 8590354
-          {data.serial ? <><br />S/N. {data.serial}</> : null}
           <span className="cert-id">ID: {data.certificateId}</span>
         </div>
         {/* eslint-disable-next-line @next/next/no-img-element */}
