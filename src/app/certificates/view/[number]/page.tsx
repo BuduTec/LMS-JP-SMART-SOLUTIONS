@@ -30,7 +30,7 @@ export default async function CertificateViewPage({ params }: { params: Promise<
           <Link href={`/certificates/verify/${cert.certificate_number}`} className="text-sm font-semibold text-jpblue">
             Verify this certificate
           </Link>
-          <PrintCertificateButton />
+          <PrintCertificateButton certificateId={cert.certificate_number} />
         </div>
         <CertificateDocument
           data={{
