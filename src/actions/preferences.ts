@@ -22,6 +22,9 @@ export async function updateNotificationPreferences(
 
   const notifyOnReply = formData.get('notify_on_reply') === 'on';
   const notifyOnAnnouncement = formData.get('notify_on_announcement') === 'on';
+  // Broadcast email is explicit opt-in, default off (Item 5). Absent
+  // checkbox = opted out, including saves from an older cached form.
+  const emailBroadcastOptIn = formData.get('email_broadcast_opt_in') === 'on';
 
   const supabase = await createClient();
   const { error } = await supabase.from('notification_preferences').upsert(
@@ -29,11 +32,31 @@ export async function updateNotificationPreferences(
       user_id: caller.userId,
       notify_on_reply: notifyOnReply,
       notify_on_announcement: notifyOnAnnouncement,
+      email_broadcast_opt_in: emailBroadcastOptIn,
+      email_broadcast_opted_at: emailBroadcastOptIn ? new Date().toISOString() : null,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'user_id' }
   );
-  if (error) return { error: error.message || 'Could not save your preferences.' };
+  if (error) {
+    // Pre-migration DB (20261216000002 not applied): save the original
+    // toggles so preferences never break, and say opt-in is unavailable.
+    if (error.code === '42703' || error.code === 'PGRST204') {
+      const { error: fallbackError } = await supabase.from('notification_preferences').upsert(
+        {
+          user_id: caller.userId,
+          notify_on_reply: notifyOnReply,
+          notify_on_announcement: notifyOnAnnouncement,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+      if (fallbackError) return { error: 'Could not save your preferences.' };
+      revalidatePath('/student/notifications');
+      return { success: 'Notification preferences saved. Email broadcast opt-in is not available yet.' };
+    }
+    return { error: error.message || 'Could not save your preferences.' };
+  }
 
   revalidatePath('/student/notifications');
   return { success: 'Notification preferences saved.' };

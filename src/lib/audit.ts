@@ -50,6 +50,16 @@ export const AUDIT_EVENT_ACTIONS = [
   'discount.deleted',
   'update_platform_settings',
   'category.created',
+  'contact.status_updated',
+  'contact.replied',
+  'bulk.enrolled',
+  'bulk.notified',
+  'bulk.users_imported',
+  'broadcast.draft_saved',
+  'broadcast.test_sent',
+  'broadcast.live_send_blocked',
+  'assignment.created',
+  'assignment.graded',
 ] as const;
 
 /**

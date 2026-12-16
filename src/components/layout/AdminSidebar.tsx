@@ -24,6 +24,10 @@ import {
   UserCog,
   Award,
   BarChart3,
+  Inbox,
+  Layers,
+  Mail,
+  ClipboardCheck,
 } from 'lucide-react';
 import { signOut } from '@/actions/auth';
 import { BrandLogo } from '@/components/BrandLogo';
@@ -55,6 +59,8 @@ export function AdminSidebar({ role }: { role?: string }) {
         { name: 'Enrolments', href: '/admin/enrolments', icon: UserCheck },
         { name: 'Payments', href: '/admin/payments', icon: CreditCard },
         { name: 'Discounts', href: '/admin/discounts', icon: Percent },
+        { name: 'Contact Inbox', href: '/admin/contact-messages', icon: Inbox },
+        { name: 'Bulk Actions', href: '/admin/bulk-actions', icon: Layers },
       ],
     },
     {
@@ -66,6 +72,8 @@ export function AdminSidebar({ role }: { role?: string }) {
         { name: 'Announcements', href: '/admin/announcements', icon: Megaphone },
         { name: 'Communities', href: '/admin/communities', icon: MessagesSquare },
         { name: 'Notifications', href: '/admin/notifications', icon: Bell },
+        { name: 'Assignments & Grading', href: '/admin/assignments', icon: ClipboardCheck },
+        { name: 'Email Broadcast', href: '/admin/broadcasts', icon: Mail },
       ],
     },
     {
