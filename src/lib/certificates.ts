@@ -1,11 +1,25 @@
+import { randomBytes } from 'crypto';
 import { createAdminClient } from '@/lib/supabase/server';
 import { sendCertificateIssuedEmail } from '@/lib/email';
 
+const MAX_CERT_NUMBER_RETRIES = 4;
+
 export function generateCertificateNumber(): string {
   const year = new Date().getFullYear();
-  const randomPart = Math.random().toString(36).substring(2, 7).toUpperCase();
-  const timestampPart = Date.now().toString(36).substring(4).toUpperCase();
-  return `JP-CERT-${year}-${randomPart}${timestampPart}`;
+  const token = randomBytes(5).toString('hex').toUpperCase();
+  return `JP-CERT-${year}-${token}`;
+}
+
+export function classifyCertificateUniqueError(error: {
+  code?: string;
+  message?: string;
+  details?: string;
+  constraint?: string;
+}): 'certificate_number' | 'student_course' | null {
+  if (error.code !== '23505') return null;
+  const text = `${error.constraint || ''} ${error.message || ''} ${error.details || ''}`.toLowerCase();
+  if (text.includes('certificate_number')) return 'certificate_number';
+  return 'student_course';
 }
 
 export async function checkEligibility(studentId: string, courseId: string) {
@@ -39,7 +53,7 @@ export async function checkEligibility(studentId: string, courseId: string) {
   }
 
   // 1. Check all published lessons are completed.
-  // lesson_progress has NO id column (PK is (student_id, lesson_id)).
+  // lesson_progress is UNIQUE(student_id, lesson_id); count distinct lessons.
   const { data: allLessonsRaw, error: lessonsError } = await supabase
     .from('lessons')
     .select('id, module_id')
@@ -170,7 +184,7 @@ export async function issueCertificate(studentId: string, courseId: string) {
   // collides with an existing certificate_number).
   let certificate = null;
   let error = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < MAX_CERT_NUMBER_RETRIES; attempt++) {
     const result = await supabase
       .from('certificates')
       .insert({
@@ -258,15 +272,26 @@ export async function issueCertificate(studentId: string, courseId: string) {
 export async function revokeCertificate(certificateId: string, reason: string) {
   const supabase = await createAdminClient();
 
-  const { error } = await supabase
+  // CAS on is_valid + row check: a concurrent revoke/reissue must not
+  // silently overwrite revocation_reason/revoked_at or report success
+  // for a row it did not change (PostgREST update of 0 rows is not an error).
+  const { data: updated, error } = await supabase
     .from('certificates')
     .update({
       is_valid: false,
       revoked_at: new Date().toISOString(),
       revocation_reason: reason,
     })
-    .eq('id', certificateId);
+    .eq('id', certificateId)
+    .eq('is_valid', true)
+    // A row with revoked_at set is already revoked (see certificateIsValid);
+    // never overwrite its original revocation date/reason.
+    .is('revoked_at', null)
+    .select('id');
 
   if (error) return { error: error.message };
+  if (!updated || updated.length !== 1) {
+    return { error: 'This certificate is already revoked or changed concurrently.' };
+  }
   return { success: true };
 }

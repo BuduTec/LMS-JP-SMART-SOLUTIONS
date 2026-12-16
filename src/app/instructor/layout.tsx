@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { InstructorSidebar } from '@/components/layout/InstructorSidebar';
 import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
+import { mfaRequiredForRole } from '@/lib/security';
 
 export const metadata: Metadata = {
   robots: {
@@ -28,16 +29,27 @@ export default async function InstructorLayout({
   // No profile row, or a non-instructor role, means no instructor access.
   const { data: profile } = await supabase
     .from('profiles')
-    .select('role, full_name')
+    .select('role, full_name, is_active')
     .eq('id', user.id)
     .single();
 
   if (
-    profile?.role !== 'instructor' &&
-    profile?.role !== 'admin' &&
-    profile?.role !== 'super_admin'
+    !profile ||
+    profile.is_active === false ||
+    (profile.role !== 'instructor' &&
+      profile.role !== 'admin' &&
+      profile.role !== 'super_admin')
   ) {
     redirect('/student/dashboard');
+  }
+  // Defence in depth, parity with the admin layout: middleware gates
+  // /instructor on is_active + AAL2, but the layout must not render
+  // staff pages for a deactivated or aal1 session if that gate changes.
+  if (mfaRequiredForRole(profile.role)) {
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal?.currentLevel !== 'aal2') {
+      redirect('/mfa?next=/instructor/dashboard');
+    }
   }
   const displayName = profile?.full_name || user.email || 'Instructor';
 

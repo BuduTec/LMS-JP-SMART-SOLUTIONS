@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 import { ALL_AUDIT_ACTIONS, type AuditOutcome } from '@/lib/audit';
+import { escapeLike, isPrivilegedAdminRole } from '@/lib/admin-ops-validation';
 
 const PAGE_SIZE = 25;
 const UUID_RE =
@@ -39,9 +40,6 @@ interface AuditLogViewerRow {
   user?: { full_name: string | null; email: string | null } | null;
 }
 
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-}
 
 function isValidDateInput(value: string): boolean {
   if (!DATE_RE.test(value)) return false;
@@ -97,11 +95,15 @@ export default async function AdminAuditLogsPage({
 
   const { data: profile } = await supabase
     .from('profiles')
-    .select('role')
+    .select('role, is_active')
     .eq('id', user.id)
     .single();
 
-  if (profile?.role !== 'admin' && profile?.role !== 'super_admin') {
+  if (
+    !profile ||
+    profile.is_active === false ||
+    !isPrivilegedAdminRole(profile.role)
+  ) {
     redirect('/student/dashboard');
   }
 
@@ -114,8 +116,8 @@ export default async function AdminAuditLogsPage({
     } else if (actorFilter.toLowerCase() !== 'system') {
       const pattern = `%${escapeLike(actorFilter)}%`;
       const [{ data: byName }, { data: byEmail }] = await Promise.all([
-        supabase.from('profiles').select('id').ilike('full_name', pattern).limit(50),
-        supabase.from('profiles').select('id').ilike('email', pattern).limit(50),
+        supabase.from('profiles').select('id').ilike('full_name', pattern).order('id', { ascending: true }).limit(50),
+        supabase.from('profiles').select('id').ilike('email', pattern).order('id', { ascending: true }).limit(50),
       ]);
       const idSet = new Set<string>();
       for (const row of byName || []) idSet.add(row.id);
@@ -142,7 +144,8 @@ export default async function AdminAuditLogsPage({
       `,
         { count: 'exact' }
       )
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false });
 
     if (actionFilter) {
       query = query.ilike('action', `%${escapeLike(actionFilter)}%`);
@@ -240,7 +243,7 @@ export default async function AdminAuditLogsPage({
             list="audit-action-options"
             defaultValue={actionFilter}
             placeholder="e.g. enrolment.granted"
-            className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
+            className="w-full h-11 rounded-lg border border-slate-200 px-3 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
           />
           <datalist id="audit-action-options">
             {ALL_AUDIT_ACTIONS.map((act) => (
@@ -260,7 +263,7 @@ export default async function AdminAuditLogsPage({
             id="audit-filter-outcome"
             name="outcome"
             defaultValue={outcomeFilter}
-            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
+            className="w-full h-11 rounded-lg border border-slate-200 bg-white px-3 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
           >
             <option value="">All outcomes</option>
             <option value="success">success</option>
@@ -281,7 +284,7 @@ export default async function AdminAuditLogsPage({
             name="actor"
             defaultValue={actorFilter}
             placeholder="Name, email, UUID, or system"
-            className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
+            className="w-full h-11 rounded-lg border border-slate-200 px-3 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
           />
         </div>
 
@@ -297,7 +300,7 @@ export default async function AdminAuditLogsPage({
             name="resource"
             defaultValue={resourceFilter}
             placeholder="course, enrolment:id, UUID"
-            className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
+            className="w-full h-11 rounded-lg border border-slate-200 px-3 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
           />
         </div>
 
@@ -314,7 +317,7 @@ export default async function AdminAuditLogsPage({
               name="from"
               type="date"
               defaultValue={fromDate}
-              className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
+              className="w-full h-11 rounded-lg border border-slate-200 px-2 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
             />
           </div>
           <div>
@@ -329,7 +332,7 @@ export default async function AdminAuditLogsPage({
               name="to"
               type="date"
               defaultValue={toDate}
-              className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
+              className="w-full h-11 rounded-lg border border-slate-200 px-2 text-xs text-jpdark focus:outline-none focus:ring-2 focus:ring-jpblue/30"
             />
           </div>
         </div>
@@ -337,14 +340,14 @@ export default async function AdminAuditLogsPage({
         <div className="flex items-center gap-2">
           <button
             type="submit"
-            className="flex-1 rounded-lg bg-jpblue px-3 py-1.5 text-xs font-bold text-white hover:opacity-95 transition-opacity"
+            className="flex-1 min-h-[44px] rounded-lg bg-jpblue px-3 py-2 text-xs font-bold text-white hover:opacity-95 transition-opacity"
           >
             Apply filters
           </button>
           {hasActiveFilters && (
             <Link
               href="/admin/audit-logs"
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
             >
               Clear
             </Link>
@@ -358,7 +361,7 @@ export default async function AdminAuditLogsPage({
           <p className="mt-1">{queryError}</p>
         </div>
       ) : logs.length === 0 ? (
-        <div className="card-jp overflow-x-auto border border-slate-200 bg-white p-10 text-center">
+        <div className="card-jp overflow-hidden border border-slate-200 bg-white p-10 text-center">
           <p className="text-sm font-bold text-jpdark">
             {hasActiveFilters
               ? 'No audit events match your filters'
@@ -376,7 +379,7 @@ export default async function AdminAuditLogsPage({
         </div>
       ) : (
         <div className="card-jp overflow-x-auto border border-slate-200 bg-white">
-          <table className="table-cards w-full text-left text-xs md:min-w-[640px]">
+          <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
               <tr>
                 <th className="p-4 pl-5">Timestamp</th>
@@ -399,7 +402,7 @@ export default async function AdminAuditLogsPage({
                     key={log.id}
                     className="hover:bg-slate-50/70 transition-colors"
                   >
-                    <td data-label="Timestamp" className="p-4 pl-5 text-jpmuted whitespace-nowrap">
+                    <td className="p-4 pl-5 text-jpmuted whitespace-nowrap">
                       <div>{new Date(log.created_at).toLocaleString()}</div>
                       {log.request_id && (
                         <div
@@ -411,7 +414,7 @@ export default async function AdminAuditLogsPage({
                       )}
                     </td>
 
-                    <td data-label="Action & Outcome" className="p-4 whitespace-nowrap">
+                    <td className="p-4 whitespace-nowrap">
                       <div className="flex flex-col items-start gap-1.5">
                         <span className="font-mono text-jpblue font-bold px-2 py-0.5 rounded bg-blue-50 border border-blue-100">
                           {log.action}
@@ -426,7 +429,7 @@ export default async function AdminAuditLogsPage({
                       </div>
                     </td>
 
-                    <td data-label="Actor" className="p-4">
+                    <td className="p-4">
                       <div className="font-semibold text-jpdark">
                         {actorName}
                       </div>
@@ -439,7 +442,7 @@ export default async function AdminAuditLogsPage({
                       )}
                     </td>
 
-                    <td data-label="Resource" className="p-4 text-jpmuted">
+                    <td className="p-4 text-jpmuted">
                       {log.resource_type || log.resource_id ? (
                         <div className="font-mono text-[11px]">
                           <span className="font-semibold text-slate-700">
@@ -459,7 +462,7 @@ export default async function AdminAuditLogsPage({
                       )}
                     </td>
 
-                    <td data-label="Event Details" className="p-4 pr-5 min-w-[260px] max-w-md">
+                    <td className="p-4 pr-5 min-w-[260px] max-w-md">
                       {log.details ? (
                         <details className="group">
                           <summary className="cursor-pointer list-none font-mono text-[11px] text-slate-700 hover:text-jpblue">

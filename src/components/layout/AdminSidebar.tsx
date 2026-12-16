@@ -21,6 +21,9 @@ import {
   Megaphone,
   MessagesSquare,
   Bell,
+  UserCog,
+  Award,
+  BarChart3,
 } from 'lucide-react';
 import { signOut } from '@/actions/auth';
 import { BrandLogo } from '@/components/BrandLogo';
@@ -46,6 +49,7 @@ export function AdminSidebar({ role }: { role?: string }) {
       title: 'Academy Management',
       items: [
         { name: 'Students', href: '/admin/students', icon: Users },
+        { name: 'Staff & Roles', href: '/admin/staff', icon: UserCog },
         { name: 'Courses', href: '/admin/courses', icon: BookOpen },
         { name: 'Categories', href: '/admin/categories', icon: FolderTree },
         { name: 'Enrolments', href: '/admin/enrolments', icon: UserCheck },
@@ -56,7 +60,9 @@ export function AdminSidebar({ role }: { role?: string }) {
     {
       title: 'Academics & Quality',
       items: [
+        { name: 'Progress & Results', href: '/admin/progress', icon: BarChart3 },
         { name: 'Assessments', href: '/admin/assessments', icon: CheckCircle2 },
+        { name: 'Certificates', href: '/admin/certificates', icon: Award },
         { name: 'Announcements', href: '/admin/announcements', icon: Megaphone },
         { name: 'Communities', href: '/admin/communities', icon: MessagesSquare },
         { name: 'Notifications', href: '/admin/notifications', icon: Bell },
@@ -83,7 +89,7 @@ export function AdminSidebar({ role }: { role?: string }) {
         type="button"
         onClick={() => setOpen(true)}
         aria-label="Open menu"
-        className="fixed left-4 top-3 z-40 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-jpdark shadow-sm lg:hidden"
+        className="fixed left-4 top-3 z-40 inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-jpdark shadow-sm lg:hidden"
       >
         <Menu className="h-5 w-5" />
       </button>
@@ -111,7 +117,7 @@ export function AdminSidebar({ role }: { role?: string }) {
             type="button"
             onClick={closeDrawer}
             aria-label="Close menu"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 lg:hidden"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 lg:hidden"
           >
             <X className="h-5 w-5" />
           </button>
@@ -132,7 +138,7 @@ export function AdminSidebar({ role }: { role?: string }) {
                     key={item.name}
                     href={item.href}
                     onClick={closeDrawer}
-                    className={`flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold transition-all ${
+                    className={`flex min-h-[44px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold transition-all ${
                       isActive
                         ? 'bg-jpblue text-white shadow-md'
                         : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
@@ -151,7 +157,7 @@ export function AdminSidebar({ role }: { role?: string }) {
         <div className="border-t border-slate-800 p-4">
           <form action={signOut}><button
             type="submit"
-            className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-rose-400 transition-colors hover:bg-slate-800/80"
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-rose-400 transition-colors hover:bg-slate-800/80"
           >
             <LogOut className="h-4 w-4" />
             <span>Sign Out</span>

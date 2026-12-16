@@ -6,12 +6,12 @@ interface PaginationProps {
   totalItems: number;
   pageSize: number;
   basePath: string;
+  pageParam?: string;
   extraParams?: Record<string, string | undefined>;
+  ariaLabel?: string;
 }
 
 export function parsePageParam(rawPage?: string): number {
-  // Strict integer only ('2abc' / '2.9' fall back to 1), capped so a
-  // hand-edited huge page cannot produce an absurd PostgREST offset.
   if (!rawPage || !/^\d+$/.test(rawPage)) return 1;
   const n = Number.parseInt(rawPage, 10);
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 10000) : 1;
@@ -22,11 +22,11 @@ export function Pagination({
   totalItems,
   pageSize,
   basePath,
+  pageParam = 'page',
   extraParams,
+  ariaLabel = 'Pagination',
 }: PaginationProps) {
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
-  // Out-of-range page (stale bookmark / deletions): still render the
-  // control so the empty state is not a dead end.
   if (totalPages <= 1 && currentPage <= 1) return null;
 
   const safePage = Math.min(Math.max(1, currentPage), totalPages);
@@ -34,26 +34,31 @@ export function Pagination({
     const params = new URLSearchParams();
     if (extraParams) {
       for (const [k, v] of Object.entries(extraParams)) {
-        if (v) params.set(k, v);
+        // Never let a stale copy of this paginator's own page param in
+        // extraParams survive into a page-1 link (where we omit it).
+        if (v && k !== pageParam) params.set(k, v);
       }
     }
-    if (page > 1) params.set('page', String(page));
+    if (page > 1) params.set(pageParam, String(page));
     const qs = params.toString();
     return qs ? `${basePath}?${qs}` : basePath;
   };
 
   return (
-    <div className="flex items-center justify-between gap-4 pt-3 text-xs">
+    <nav aria-label={ariaLabel} className="flex items-center justify-between gap-4 pt-3 text-xs">
       <div>
         {safePage > 1 ? (
           <Link
             href={buildHref(currentPage > totalPages ? totalPages : safePage - 1)}
-            className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-bold text-jpblue hover:bg-slate-50"
+            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 bg-white px-4 py-2 font-bold text-jpblue hover:bg-slate-50"
           >
             ← Previous
           </Link>
         ) : (
-          <span className="inline-flex items-center rounded-lg border border-slate-100 bg-slate-50 px-3 py-1.5 font-bold text-slate-400">
+          <span
+            aria-disabled="true"
+            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-100 bg-slate-50 px-4 py-2 font-bold text-slate-400"
+          >
             ← Previous
           </span>
         )}
@@ -67,16 +72,19 @@ export function Pagination({
         {safePage < totalPages ? (
           <Link
             href={buildHref(safePage + 1)}
-            className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-bold text-jpblue hover:bg-slate-50"
+            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 bg-white px-4 py-2 font-bold text-jpblue hover:bg-slate-50"
           >
             Next →
           </Link>
         ) : (
-          <span className="inline-flex items-center rounded-lg border border-slate-100 bg-slate-50 px-3 py-1.5 font-bold text-slate-400">
+          <span
+            aria-disabled="true"
+            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-100 bg-slate-50 px-4 py-2 font-bold text-slate-400"
+          >
             Next →
           </span>
         )}
       </div>
-    </div>
+    </nav>
   );
 }

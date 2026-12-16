@@ -74,3 +74,67 @@ export async function requireCourseAccess(courseId: string): Promise<Caller> {
   }
   return caller;
 }
+
+/**
+ * Checks Supabase MFA Authenticator Assurance Level for sensitive admin
+ * mutations (e.g. pricing updates, admin role changes, payment refunds).
+ *
+ * - If the account has MFA enrolled (`nextLevel === 'aal2'`) and the current
+ *   session has not satisfied MFA (`currentLevel !== 'aal2'`), returns
+ *   `{ ok: false }` so callers fail closed.
+ * - If MFA is not enrolled on the account yet (`nextLevel !== 'aal2'`),
+ *   returns `{ ok: true }` so existing workflows continue operating until
+ *   MFA is enabled in Supabase Auth.
+ */
+export async function checkMfaAal2IfEnrolled(
+  actionDescription = 'performing this sensitive action'
+): Promise<
+  | { ok: true; currentLevel: string | null; nextLevel: string | null }
+  | { ok: false; currentLevel: string | null; nextLevel: string | null; error: string }
+> {
+  const supabase = await createClient();
+  const mfa = (supabase.auth as unknown as {
+    mfa?: {
+      getAuthenticatorAssuranceLevel?: () => Promise<{
+        data: { currentLevel: string | null; nextLevel: string | null } | null;
+        error: { message?: string } | null;
+      }>;
+    };
+  }).mfa;
+
+  if (typeof mfa?.getAuthenticatorAssuranceLevel !== 'function') {
+    // Fail closed: a sensitive action must not proceed when the session
+    // assurance level cannot be determined at all.
+    return {
+      ok: false,
+      currentLevel: null,
+      nextLevel: null,
+      error: 'Could not verify your session security level. Please sign in again.',
+    };
+  }
+
+  const { data, error } = await mfa.getAuthenticatorAssuranceLevel();
+  if (error || !data) {
+    return {
+      ok: false,
+      currentLevel: null,
+      nextLevel: null,
+      error: 'Could not verify your session security level. Please sign in again.',
+    };
+  }
+
+  if (data.nextLevel === 'aal2' && data.currentLevel !== 'aal2') {
+    return {
+      ok: false,
+      currentLevel: data.currentLevel,
+      nextLevel: data.nextLevel,
+      error: `Multi-factor verification (AAL2) is required before ${actionDescription}.`,
+    };
+  }
+
+  return {
+    ok: true,
+    currentLevel: data.currentLevel,
+    nextLevel: data.nextLevel,
+  };
+}

@@ -20,9 +20,11 @@ import { Save } from 'lucide-react';
 export function EditCourseForm({
   course,
   categories,
+  instructors = [],
 }: {
   course: Course;
   categories: { id: string; name: string }[];
+  instructors?: { id: string; full_name: string | null; email: string; role: string }[];
 }) {
   const [state, formAction, isPending] = useActionState(
     updateCourse.bind(null, course.id),
@@ -217,13 +219,30 @@ export function EditCourseForm({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="instructorName">Instructor Name</Label>
+              <Label htmlFor="instructorName">Instructor Display Name</Label>
               <Input
                 id="instructorName"
                 name="instructorName"
                 defaultValue={course.instructor_name || ''}
                 placeholder="e.g. JP Smart Solutions"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="instructorId">Assigned Instructor Account</Label>
+              <select
+                id="instructorId"
+                name="instructorId"
+                defaultValue={course.instructor_id || ''}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                <option value="">Unassigned</option>
+                {instructors.map((inst) => (
+                  <option key={inst.id} value={inst.id}>
+                    {inst.full_name || inst.email} ({inst.role})
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="space-y-1.5">
