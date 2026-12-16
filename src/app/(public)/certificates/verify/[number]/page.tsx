@@ -85,6 +85,11 @@ export default async function VerifyCertificatePage({ params }: VerifyCertificat
                   <span className="font-semibold text-jpdark">{SITE_CONFIG.companyName}</span>
                 </div>
               </div>
+              <div className="pt-2 text-center">
+                <Link href={`/certificates/view/${cert.certificate_number}`} className="btn-primary text-xs py-2 px-5 font-bold inline-block">
+                  View Certificate
+                </Link>
+              </div>
             </CardContent>
           </Card>
         ) : (

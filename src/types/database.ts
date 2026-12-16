@@ -801,6 +801,7 @@ export type Database = {
           metadata: Json | null
           revocation_reason: string | null
           revoked_at: string | null
+          serial_number: number
           student_id: string
         }
         Insert: {
