@@ -1,10 +1,12 @@
 import React from 'react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { createClient, createAdminClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/server';
+import { getCurrentAdmin } from '@/lib/current-admin';
 import { formatDate } from '@/lib/utils';
 import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 import { isPrivilegedAdminRole, sanitizePostgrestSearch } from '@/lib/admin-ops-validation';
+import { resolveEmailVerified } from '@/lib/email-verification';
 import {
   InviteStaffForm,
   UserAccountActions,
@@ -38,17 +40,8 @@ export default async function AdminStaffPage({ searchParams }: AdminStaffPagePro
   const roleFilter = (params.role || '').trim();
   const statusFilter = (params.status || '').trim();
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, profile: callerProfile } = await getCurrentAdmin();
   if (!user) redirect('/login?redirect=/admin/staff');
-
-  const { data: callerProfile } = await supabase
-    .from('profiles')
-    .select('role, is_active')
-    .eq('id', user.id)
-    .single();
   if (
     !callerProfile ||
     callerProfile.is_active === false ||
@@ -118,7 +111,22 @@ export default async function AdminStaffPage({ searchParams }: AdminStaffPagePro
       .range(courseFrom, courseFrom + COURSE_PAGE_SIZE - 1),
   ]);
 
-  const users = (dbUsers || []) as StaffDirectoryUser[];
+  // profiles.email_verified is a stale copy for accounts not created via
+  // the OAuth callback (incl. super_admin): derive the displayed value
+  // from Supabase Auth instead of mislabelling them unverified.
+  const emailVerifiedById = await resolveEmailVerified(
+    adminSupabase,
+    (dbUsers || []) as StaffDirectoryUser[],
+    {
+      knownVerifiedIds: user.email_confirmed_at
+        ? new Set([user.id])
+        : undefined,
+    }
+  );
+  const users = ((dbUsers || []) as StaffDirectoryUser[]).map((u) => ({
+    ...u,
+    email_verified: emailVerifiedById.get(u.id) ?? Boolean(u.email_verified),
+  }));
   const totalCount = count ?? users.length;
   const eligibleInstructors = (dbInstructors || []) as StaffDirectoryUser[];
   const courses = (dbCourses || []) as StaffCourseRow[];
@@ -157,12 +165,12 @@ export default async function AdminStaffPage({ searchParams }: AdminStaffPagePro
       <form
         method="GET"
         action="/admin/staff"
-        className="card-jp border border-slate-200 bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+        className="card-jp border border-slate-200 bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start"
       >
         <div>
           <label
             htmlFor="staff-q"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Search Name, Email, or Phone
           </label>
@@ -178,7 +186,7 @@ export default async function AdminStaffPage({ searchParams }: AdminStaffPagePro
         <div>
           <label
             htmlFor="staff-role"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Role Scope
           </label>
@@ -199,7 +207,7 @@ export default async function AdminStaffPage({ searchParams }: AdminStaffPagePro
         <div>
           <label
             htmlFor="staff-status"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Account Status
           </label>
@@ -215,7 +223,9 @@ export default async function AdminStaffPage({ searchParams }: AdminStaffPagePro
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div>
+          <div aria-hidden="true" className="hidden sm:block min-h-8 mb-1" />
+          <div className="flex items-center gap-2">
           <button
             type="submit"
             className="flex-1 min-h-[44px] rounded-lg bg-jpblue px-4 py-2 text-xs font-bold text-white hover:opacity-95"
@@ -230,6 +240,7 @@ export default async function AdminStaffPage({ searchParams }: AdminStaffPagePro
               Clear
             </Link>
           )}
+          </div>
         </div>
       </form>
 
@@ -328,7 +339,7 @@ export default async function AdminStaffPage({ searchParams }: AdminStaffPagePro
                         </span>
                       </div>
                       <div className="text-[10px] text-jpmuted">
-                        {u.email_verified ? 'Email verified' : 'Unverified'}
+                        {u.email_verified ? 'Email verified' : 'Email unverified'}
                       </div>
                     </td>
                     <td className="p-4 text-jpmuted whitespace-nowrap">

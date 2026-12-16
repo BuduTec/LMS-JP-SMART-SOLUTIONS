@@ -157,11 +157,13 @@ export function IssueCertificateForm({
   courses,
   callerRole,
   totalStudentCount,
+  certificatesEnabled = true,
 }: {
   students: StudentOption[];
   courses: { id: string; title: string }[];
   callerRole: string;
   totalStudentCount?: number;
+  certificatesEnabled?: boolean;
 }) {
   const [state, formAction, isPending] = useActionState(
     adminIssueCertificateAction,
@@ -224,6 +226,21 @@ export function IssueCertificateForm({
   const showTotalHint =
     typeof totalStudentCount === 'number' && totalStudentCount > (students?.length || 0);
 
+  // The Issue button stays disabled until the form can actually submit,
+  // with the reason stated next to it instead of a silent dead button /
+  // native required-field popup.
+  const missingSelections = [
+    !selectedStudentId ? 'a student' : null,
+    !selectedCourseId ? 'a course' : null,
+  ].filter(Boolean) as string[];
+  const issueDisabled =
+    isPending || !certificatesEnabled || missingSelections.length > 0;
+  const issueDisabledReason = !certificatesEnabled
+    ? 'Certificate issuance is turned off in Platform Settings. Enable certificates there before issuing.'
+    : missingSelections.length > 0
+      ? `Select ${missingSelections.join(' and ')} to enable issuing.`
+      : null;
+
   return (
     <Card className="border border-slate-200 bg-white">
       <CardHeader className="pb-3">
@@ -255,27 +272,38 @@ export function IssueCertificateForm({
             </p>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+          <div className="space-y-1.5">
+            <Label htmlFor="cert-student-search">Find Student</Label>
+            <div className="relative">
+              <Search aria-hidden="true" className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                id="cert-student-search"
+                type="search"
+                value={studentQuery}
+                onChange={(e) => setStudentQuery(e.target.value)}
+                placeholder={
+                  showTotalHint
+                    ? `Search ${totalStudentCount} students by name or email...`
+                    : 'Filter students by name or email...'
+                }
+                className="h-11 pl-8 text-base sm:text-xs"
+              />
+            </div>
+            {searchError && (
+              <p role="alert" className="text-[11px] font-medium text-rose-600">
+                {searchError}
+              </p>
+            )}
+            <span role="status" className="sr-only">
+              {searching ? 'Searching students' : ''}
+            </span>
+          </div>
+
+          {/* Student and course selects share one aligned row: same label
+              height, same h-11 control height, tops and bottoms level. */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
             <div className="space-y-1.5">
-              <Label htmlFor="cert-student-search">Student</Label>
-              <div className="relative">
-                <Search aria-hidden="true" className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <Input
-                  id="cert-student-search"
-                  type="search"
-                  value={studentQuery}
-                  onChange={(e) => setStudentQuery(e.target.value)}
-                  placeholder={
-                    showTotalHint
-                      ? `Search ${totalStudentCount} students by name or email...`
-                      : 'Filter students by name or email...'
-                  }
-                  className="h-11 pl-8 text-base sm:text-xs mb-1.5"
-                />
-              </div>
-              <Label htmlFor="cert-studentId" className="sr-only">
-                Select Student
-              </Label>
+              <Label htmlFor="cert-studentId">Student</Label>
               <select
                 id="cert-studentId"
                 name="studentId"
@@ -302,20 +330,12 @@ export function IssueCertificateForm({
                       {selectedStudent.full_name || selectedStudent.email} ({selectedStudent.email})
                     </option>
                   )}
-                {studentOptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.full_name || s.email} ({s.email})
+                {studentOptions.map((student) => (
+                  <option key={student.id} value={student.id}>
+                    {student.full_name || student.email} ({student.email})
                   </option>
                 ))}
               </select>
-              {searchError && (
-                <p role="alert" className="text-[11px] font-medium text-rose-600">
-                  {searchError}
-                </p>
-              )}
-              <span role="status" className="sr-only">
-                {searching ? 'Searching students' : ''}
-              </span>
             </div>
 
             <div className="space-y-1.5">
@@ -354,14 +374,24 @@ export function IssueCertificateForm({
             </label>
           )}
 
-          <div>
+          <div className="flex flex-wrap items-center gap-3">
             <Button
               type="submit"
-              disabled={isPending}
+              disabled={issueDisabled}
+              aria-describedby={issueDisabledReason ? 'cert-issue-disabled-reason' : undefined}
               className="btn-primary text-xs py-2.5 px-5 font-bold min-h-[44px]"
             >
               {isPending ? 'Processing...' : 'Issue Certificate'}
             </Button>
+            {issueDisabledReason && !isPending && (
+              <p
+                id="cert-issue-disabled-reason"
+                role="status"
+                className="text-[11px] font-medium text-slate-500"
+              >
+                {issueDisabledReason}
+              </p>
+            )}
           </div>
         </form>
       </CardContent>
