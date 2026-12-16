@@ -499,14 +499,15 @@ export async function updateCourse(
   const hasRestrictedStatus =
     formData.get('status') !== null && String(formData.get('status')).trim() !== '';
   const hasRestrictedTalk = formData.has('talkEnabled');
+  const hasRestrictedInstructor = formData.has('instructorId');
 
-  if (!isAdminCaller && (hasRestrictedPrice || hasRestrictedStatus || hasRestrictedTalk)) {
+  if (!isAdminCaller && (hasRestrictedPrice || hasRestrictedStatus || hasRestrictedTalk || hasRestrictedInstructor)) {
     await writeAuditLog(caller.userId, 'course.updated', 'course', courseId,
-      { attempted_fields: { price: hasRestrictedPrice, status: hasRestrictedStatus, talk_enabled: hasRestrictedTalk }, reason: 'instructor_restricted_fields' },
+      { attempted_fields: { price: hasRestrictedPrice, status: hasRestrictedStatus, talk_enabled: hasRestrictedTalk, instructor_id: hasRestrictedInstructor }, reason: 'instructor_restricted_fields' },
       { outcome: 'denied', actorRole: caller.role });
     return {
       error:
-        'Only administrators can change course pricing, publication status, or discussion settings.',
+        'Only administrators can change course pricing, publication status, discussion settings, or instructor assignment.',
     };
   }
 
@@ -625,6 +626,31 @@ export async function updateCourse(
     };
   }
 
+  let instructorIdField: { instructor_id: string | null } | undefined;
+  if (isAdminCaller && formData.has('instructorId')) {
+    const rawInstructorId = String(formData.get('instructorId') ?? '').trim();
+    if (!rawInstructorId) {
+      instructorIdField = { instructor_id: null };
+    } else {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawInstructorId)) {
+        return { error: 'Invalid instructor account.' };
+      }
+      const supabaseForInstructor = await createClient();
+      const { data: instructorProfile, error: instructorError } = await supabaseForInstructor
+        .from('profiles')
+        .select('id, role, is_active')
+        .eq('id', rawInstructorId)
+        .maybeSingle();
+      if (instructorError || !instructorProfile || instructorProfile.is_active === false || !['instructor', 'admin', 'super_admin'].includes(instructorProfile.role)) {
+        await writeAuditLog(caller.userId, 'course.instructor_assigned', 'course', courseId,
+          { instructor_id: rawInstructorId, reason: 'invalid_instructor' },
+          { outcome: 'denied', actorRole: caller.role });
+        return { error: 'Assigned instructor must be an active instructor or admin account.' };
+      }
+      instructorIdField = { instructor_id: rawInstructorId };
+    }
+  }
+
   // Optional replacement image: validate + upload, and set image_url to the
   // new public URL. No new file = keep the existing image_url (it is not
   // included in the update, so the stored value is untouched).
@@ -650,6 +676,7 @@ export async function updateCourse(
       pace: parsedPace.pace,
       difficulty_level: difficultyLevel,
       ...(adminFields ?? {}),
+      ...(instructorIdField ?? {}),
       ...(imageUrl !== undefined ? { image_url: imageUrl } : {}),
       updated_at: new Date().toISOString(),
     })
@@ -723,6 +750,12 @@ export async function updateCourse(
         : {}),
     },
     { outcome: 'success', actorRole: caller.role });
+
+  if (instructorIdField) {
+    await writeAuditLog(caller.userId, 'course.instructor_assigned', 'course', courseId,
+      { instructor_id: instructorIdField.instructor_id },
+      { outcome: 'success', actorRole: caller.role });
+  }
 
   revalidatePath('/');
   revalidatePath('/admin/courses');
@@ -903,7 +936,10 @@ export async function createManualEnrolment(
     // A revoked enrolment is reactivated instead of erroring (security
     // fix, 11 Dec 2026): revocation is reversible by an admin, so a
     // refunded student who re-pays can be restored without a new row.
-    const { data: reactivatedRow, error: reactivateError } = await supabase
+    // Service role: migration 20261216000001 removes enrolments_admin_write,
+    // so a user-scoped write would be RLS-denied (0 rows) after it applies.
+    const adminSupabase = await createAdminClient();
+    const { data: reactivatedRow, error: reactivateError } = await adminSupabase
       .from('enrolments')
       .update({
         is_active: true,
@@ -969,7 +1005,8 @@ export async function createManualEnrolment(
   }
 
   const enrolledAtIso = new Date().toISOString();
-  const { data: insertedEnrolment, error } = await supabase
+  const adminSupabase = await createAdminClient();
+  const { data: insertedEnrolment, error } = await adminSupabase
     .from('enrolments')
     .insert({
       student_id: studentId,
@@ -1064,7 +1101,6 @@ export async function grantManualEnrolment(
 }
 
 export async function deactivateStudent(studentId: string, isActive: boolean) {
-  const auditAction = isActive ? 'user.reactivated' : 'user.deactivated';
   let caller: Awaited<ReturnType<typeof requireRole>>;
   try {
     caller = await requireRole(['admin', 'super_admin']);
@@ -1072,37 +1108,12 @@ export async function deactivateStudent(studentId: string, isActive: boolean) {
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Permission denied' };
   }
-
-  const supabase = await createClient();
-  const { data: beforeProfile } = await supabase
-    .from('profiles').select('is_active').eq('id', studentId).maybeSingle();
-  const { data: updatedProfile, error } = await supabase
-    .from('profiles')
-    .update({ is_active: isActive, updated_at: new Date().toISOString() })
-    .eq('id', studentId)
-    .select('id')
-    .maybeSingle();
-
-  if (error) {
-    await writeAuditLog(caller.userId, auditAction, 'profile', studentId,
-      { reason: error.message || 'db_error' },
-      { outcome: 'failure', actorRole: caller.role });
-    return { error: error.message || 'Could not update the student' };
+  const { toggleUserActiveAction } = await import('@/actions/admin-ops');
+  const result = await toggleUserActiveAction(studentId, isActive);
+  if (!result.error) {
+    await securityAlert(isActive ? 'user-reactivated' : 'user-deactivated', isActive ? 'Account reactivated' : 'Account deactivated', `An admin ${isActive ? 'reactivated' : 'deactivated'} a user account.`, caller.userId, caller.role);
   }
-  if (!updatedProfile) {
-    await writeAuditLog(caller.userId, auditAction, 'profile', studentId,
-      { reason: 'student_not_found' },
-      { outcome: 'failure', actorRole: caller.role });
-    return { error: 'Student not found' };
-  }
-  await writeAuditLog(caller.userId, auditAction, 'profile', studentId,
-    { changes: { is_active: { before: beforeProfile?.is_active ?? null, after: isActive } } },
-    { outcome: 'success', actorRole: caller.role });
-
-  await securityAlert(isActive ? 'user-reactivated' : 'user-deactivated', isActive ? 'Account reactivated' : 'Account deactivated', `An admin ${isActive ? 'reactivated' : 'deactivated'} a user account.`, caller.userId, caller.role);
-  revalidatePath('/admin/students');
-  revalidatePath('/admin/dashboard');
-  return { success: isActive ? 'Student reactivated.' : 'Student deactivated.' };
+  return result;
 }
 
 /**
@@ -1113,7 +1124,7 @@ export async function deactivateStudent(studentId: string, isActive: boolean) {
  * the course, the videos and the certificate eligibility. Revoking sets
  * the enrolment inactive (is_enrolled() and every access gate then deny
  * it immediately) and revokes that student's certificates for the course.
- * The money refund itself is still processed in the Paystack dashboard.
+ * The money refund itself is processed separately in Admin Payments.
  */
 export async function revokeEnrolment(
   prevState: FormActionState,
@@ -1140,19 +1151,26 @@ export async function revokeEnrolment(
     return { error: 'That enrolment is already revoked.' };
   }
 
-  const { error } = await supabase
+  // Service role + row check: after migration 20261216000001 drops
+  // enrolments_admin_write, a user-scoped update matches 0 rows with NO
+  // error, which would falsely report success (and revoke certificates)
+  // while the enrolment stayed active.
+  const adminSupabase = await createAdminClient();
+  const { data: revokedRow, error } = await adminSupabase
     .from('enrolments')
     .update({ is_active: false })
-    .eq('id', enrolmentId);
-  if (error) {
+    .eq('id', enrolmentId)
+    .eq('is_active', true)
+    .select('id')
+    .maybeSingle();
+  if (error || !revokedRow) {
     await writeAuditLog(caller.userId, 'enrolment.revoked', 'enrolment', enrolmentId,
-      { student_id: enrolment.student_id, course_id: enrolment.course_id, reason: error.message || 'db_error' },
+      { student_id: enrolment.student_id, course_id: enrolment.course_id, reason: error?.message || 'already_revoked_race' },
       { outcome: 'failure', actorRole: caller.role });
-    return { error: error.message || 'Could not revoke the enrolment' };
+    return { error: error?.message || 'That enrolment is already revoked.' };
   }
 
   // Revoke the student's certificates for this course, if any.
-  const adminSupabase = await createAdminClient();
   const { error: certError } = await adminSupabase
     .from('certificates')
     .update({

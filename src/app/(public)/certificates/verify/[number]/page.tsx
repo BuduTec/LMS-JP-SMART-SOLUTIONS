@@ -23,13 +23,13 @@ export default async function VerifyCertificatePage({ params }: VerifyCertificat
     .from('certificates')
     .select(`
       *,
-      student:profiles(full_name, email),
+      student:profiles(full_name),
       course:courses(title, slug)
     `)
     .eq('certificate_number', number)
     .maybeSingle();
 
-  const isValid = cert?.is_valid === true;
+  const isValid = cert?.is_valid === true && !cert?.revoked_at;
 
   return (
     <div className="min-h-screen bg-jplight/60 py-16 px-4 sm:px-6">
@@ -58,7 +58,7 @@ export default async function VerifyCertificatePage({ params }: VerifyCertificat
               <div className="text-center space-y-1">
                 <span className="text-xs text-jpmuted">Awarded To</span>
                 <div className="text-xl font-extrabold text-jpdark">
-                  {cert.student?.full_name || 'Verified Graduate'}
+                  {cert.student?.full_name || 'Name not recorded'}
                 </div>
               </div>
 

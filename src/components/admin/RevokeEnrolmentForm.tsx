@@ -20,18 +20,18 @@ export function RevokeEnrolmentForm({ enrolmentId }: { enrolmentId: string }) {
 
   return (
     <div className="flex flex-col items-end gap-1">
-      <form action={formAction} className="flex items-center gap-2 justify-end">
+      <form action={formAction} className="flex flex-wrap items-center gap-2 justify-end">
         <input type="hidden" name="enrolmentId" value={enrolmentId} />
         <Input
           name="reason"
           placeholder="Reason (optional)"
-          className="h-8 w-36 text-xs"
+          className="h-11 w-36 text-xs"
         />
         <Button
           type="submit"
           disabled={isPending}
           variant="outline"
-          className="h-8 text-xs font-bold text-red-700 border-red-200 hover:bg-red-50"
+          className="min-h-[44px] h-11 px-4 text-xs font-bold text-red-700 border-red-200 hover:bg-red-50"
         >
           {isPending ? 'Revoking...' : 'Revoke'}
         </Button>

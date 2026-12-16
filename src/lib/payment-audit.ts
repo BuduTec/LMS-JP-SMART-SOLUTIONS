@@ -20,7 +20,11 @@ export type PaymentAuditEvent =
   | 'webhook_received'
   | 'webhook_signature_failed'
   | 'webhook_mismatch'
-  | 'webhook_fulfilled';
+  | 'webhook_fulfilled'
+  | 'refund_initiated'
+  | 'refunded'
+  | 'refund_failed'
+  | 'receipt_resent';
 
 export async function logPaymentEvent(input: {
   event: PaymentAuditEvent;

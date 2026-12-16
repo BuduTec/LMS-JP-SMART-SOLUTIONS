@@ -1,37 +1,77 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useEffect, useRef, useState } from 'react';
 import { grantManualEnrolment, type FormActionState } from '@/actions/admin';
-import { Plus } from 'lucide-react';
+import { searchAdminStudentsAction } from '@/actions/admin-ops';
+import { Plus, Search } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
+type StudentOption = { id: string; full_name: string | null; email: string };
+
 /**
  * Grant Manual Enrolment form (admin). Client component so the form can
  * use useActionState: a successful grant shows a confirmation naming the
- * student and the course, and a failure shows the error — instead of
- * silently re-rendering the page with no feedback either way (the bug
- * reported 9 Dec 2026).
+ * student and the course, and a failure shows the error.
  *
- * The course dropdown shows each course's status next to its title, so
- * same-titled courses can be told apart — two courses share the title
- * "Power System Optimization Using ETAP Software", and on 9 Dec 2026
- * two manual enrolments went into the seeded draft copy because the
- * dropdown listed titles only.
+ * Includes a server-backed student search input so admins can always locate
+ * any student even when initial SSR results are bounded.
  */
 export function ManualEnrolmentForm({
   students,
   courses,
+  totalStudentCount,
 }: {
-  students: { id: string; full_name: string | null; email: string }[];
+  students: StudentOption[];
   courses: { id: string; title: string; status: string }[];
+  totalStudentCount?: number;
 }) {
   const [state, formAction, isPending] = useActionState(
     grantManualEnrolment,
     {} as FormActionState
   );
+  const [studentQuery, setStudentQuery] = useState('');
+  const [studentOptions, setStudentOptions] = useState<StudentOption[]>(students || []);
+  const [selectedStudentId, setSelectedStudentId] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    setStudentOptions(students || []);
+  }, [students]);
+
+  useEffect(() => {
+    const trimmed = studentQuery.trim();
+    if (!trimmed) {
+      reqIdRef.current += 1;
+      setStudentOptions(students || []);
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+
+    const currentReqId = ++reqIdRef.current;
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      setSearchError(null);
+      const res = await searchAdminStudentsAction(trimmed);
+      if (currentReqId !== reqIdRef.current) return;
+      setSearching(false);
+      if (res.error) {
+        setSearchError(res.error);
+      } else if (res.students) {
+        setStudentOptions(res.students);
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [studentQuery, students]);
+
+  const showTotalHint =
+    typeof totalStudentCount === 'number' && totalStudentCount > (students?.length || 0);
 
   return (
     <Card className="border border-slate-200 bg-white">
@@ -42,31 +82,60 @@ export function ManualEnrolmentForm({
         </CardTitle>
       </CardHeader>
       <CardContent>
-        <form action={formAction} className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
-          <div className="space-y-1 sm:col-span-1">
-            <Label htmlFor="studentId">Select Student</Label>
+        <form action={formAction} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+          <div className="space-y-1.5 sm:col-span-1">
+            <Label htmlFor="manual-student-search">Find Student</Label>
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                id="manual-student-search"
+                type="search"
+                value={studentQuery}
+                onChange={(e) => setStudentQuery(e.target.value)}
+                placeholder={
+                  showTotalHint
+                    ? `Search ${totalStudentCount} students...`
+                    : 'Filter students by name/email...'
+                }
+                className="h-11 pl-8 text-xs mb-1.5"
+              />
+            </div>
+            <Label htmlFor="studentId" className="sr-only">
+              Select Student
+            </Label>
             <select
               id="studentId"
               name="studentId"
               required
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs bg-white"
+              value={selectedStudentId}
+              onChange={(e) => setSelectedStudentId(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white"
             >
-              <option value="">Select Student</option>
-              {(students || []).map((s) => (
+              <option value="">
+                {searching
+                  ? 'Searching students...'
+                  : studentOptions.length === 0
+                    ? 'No matching students'
+                    : `Select Student (${studentOptions.length}${showTotalHint && !studentQuery.trim() ? ` of ${totalStudentCount}` : ''})`}
+              </option>
+              {studentOptions.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.full_name || s.email}
+                  {s.full_name || s.email} ({s.email})
                 </option>
               ))}
             </select>
+            {searchError && (
+              <p className="text-[11px] font-medium text-rose-600">{searchError}</p>
+            )}
           </div>
 
-          <div className="space-y-1 sm:col-span-1">
+          <div className="space-y-1.5 sm:col-span-1">
             <Label htmlFor="courseId">Select Course</Label>
             <select
               id="courseId"
               name="courseId"
               required
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs bg-white"
+              className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white"
             >
               <option value="">Select Course</option>
               {(courses || []).map((c) => (
@@ -77,20 +146,20 @@ export function ManualEnrolmentForm({
             </select>
           </div>
 
-          <div className="space-y-1 sm:col-span-1">
+          <div className="space-y-1.5 sm:col-span-1">
             <Label htmlFor="notes">Admin Notes</Label>
             <Input
               id="notes"
               name="notes"
               placeholder="e.g. Bank transfer verified"
-              className="h-10 text-xs"
+              className="h-11 text-xs"
             />
           </div>
 
           <Button
             type="submit"
             disabled={isPending}
-            className="btn-primary text-xs py-2 px-5 font-bold h-10"
+            className="btn-primary text-xs py-2.5 px-5 font-bold min-h-[44px]"
           >
             {isPending ? 'Granting...' : 'Grant Enrolment'}
           </Button>

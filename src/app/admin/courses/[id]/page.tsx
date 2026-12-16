@@ -44,8 +44,17 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
   const modules = ((course.modules || []) as Module[]).sort((a, b) => a.sort_order - b.sort_order);
   const totalLessons = modules.reduce((n, m) => n + (m.lessons?.length || 0), 0);
 
-  const { data: dbCategories } = await supabase.from('categories').select('*').order('sort_order');
+  const [{ data: dbCategories }, { data: dbInstructors }] = await Promise.all([
+    supabase.from('categories').select('*').order('sort_order'),
+    supabase
+      .from('profiles')
+      .select('id, full_name, email, role')
+      .in('role', ['instructor', 'admin', 'super_admin'])
+      .eq('is_active', true)
+      .order('full_name', { ascending: true }),
+  ]);
   const categories = dbCategories || [];
+  const instructors = dbInstructors || [];
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
@@ -63,7 +72,7 @@ export default async function AdminEditCoursePage({ params }: EditCoursePageProp
         </Link>
       </div>
 
-      <EditCourseForm course={course} categories={categories} />
+      <EditCourseForm course={course} categories={categories} instructors={instructors} />
       <CourseSlidesManager
         courseId={course.id}
         coverUrl={course.image_url}

@@ -76,7 +76,7 @@ export function InlineActionButton({
           type="button"
           onClick={runAction}
           disabled={isPending || disabled}
-          className="text-[11px] font-bold px-2.5 py-1 rounded-md bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-60"
+          className="inline-flex min-h-[44px] items-center text-xs font-bold px-3 py-2 rounded-lg bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-60"
         >
           {isPending ? pendingText || 'Working...' : confirmText}
         </button>
@@ -84,7 +84,7 @@ export function InlineActionButton({
           type="button"
           onClick={() => setConfirming(false)}
           disabled={isPending}
-          className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 px-1"
+          className="inline-flex min-h-[44px] items-center text-xs font-semibold text-slate-600 hover:text-slate-800 px-3 py-2"
         >
           Cancel
         </button>
