@@ -3,6 +3,7 @@ import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { isStaffEntryPathname } from '@/lib/staff-entry';
 import { APP_SESSION_COOKIE, mfaRequiredForRole, sessionLimits, signPayload, verifyPayload, type AppSessionPayload } from '@/lib/security';
 import { isAppSessionRevoked } from '@/lib/app-sessions';
+import { isAnalyticsEnabled, isPublicAnalyticsPath } from '@/lib/analytics';
 
 // Prefixes for route groups that require a session.
 // Any unauthenticated request here is redirected to the login page.
@@ -77,14 +78,29 @@ const MAINTENANCE_CACHE_TTL_MS = 30_000;
  * - No X-Frame-Options header: framing is controlled by `frame-ancestors
  *   'self'` in this CSP instead (one consistent mechanism, no conflicts).
  */
-function buildContentSecurityPolicy(nonce: string): string {
+function buildContentSecurityPolicy(nonce: string, pathname: string): string {
+  // GTM Phase 1 allowances: added ONLY when NEXT_PUBLIC_GTM_ID is set
+  // AND this is a public analytics route, so admin/student/checkout/
+  // auth responses keep the exact pre-GTM policy. Hosts are limited to
+  // Google Tag Manager (script) and Google Analytics (beacons) — no
+  // advertising hosts (doubleclick etc.) in Phase 1. img-src already
+  // allows https:, which covers GA's image beacon fallback.
+  const analyticsHosts =
+    isAnalyticsEnabled() && isPublicAnalyticsPath(pathname);
+  const gtmScript = analyticsHosts ? ' https://www.googletagmanager.com' : '';
+  // Apex hosts are listed explicitly: a CSP wildcard such as
+  // *.analytics.google.com matches subdomains only, not the apex,
+  // and GA4 beacons use both forms depending on region.
+  const gaConnect = analyticsHosts
+    ? ' https://www.googletagmanager.com https://*.google-analytics.com https://google-analytics.com https://*.analytics.google.com https://analytics.google.com'
+    : '';
   const directives = [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' https://js.paystack.co https://challenges.cloudflare.com`,
+    `script-src 'self' 'nonce-${nonce}' https://js.paystack.co https://challenges.cloudflare.com${gtmScript}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    "connect-src 'self' https://wloxgtyqwktyksgqiitu.supabase.co https://api.paystack.co https://challenges.cloudflare.com",
+    `connect-src 'self' https://wloxgtyqwktyksgqiitu.supabase.co https://api.paystack.co https://challenges.cloudflare.com${gaConnect}`,
     "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://checkout.paystack.com https://challenges.cloudflare.com",
     "media-src 'self'",
     "object-src 'none'",
@@ -103,7 +119,7 @@ export async function updateSession(request: NextRequest) {
   // scripts it renders and server components can read it for the scripts
   // they render themselves.
   const nonce = crypto.randomUUID();
-  const cspHeader = buildContentSecurityPolicy(nonce);
+  const cspHeader = buildContentSecurityPolicy(nonce, request.nextUrl.pathname);
 
   // Build the pass-through response carrying the nonce request header and
   // the CSP response header. Rebuilt whenever session cookies are
@@ -117,6 +133,15 @@ export async function updateSession(request: NextRequest) {
   };
   const withCsp = <T extends NextResponse>(response: T): T => {
     response.headers.set('Content-Security-Policy', cspHeader);
+    return response;
+  };
+  // For responses whose *document* is not the public page the URL
+  // suggests — maintenance and course-404 rewrites, and staff previews
+  // of unpublished courses — the Google hosts must come back out of
+  // the policy even though the request pathname is allowlisted.
+  const privateCspHeader = buildContentSecurityPolicy(nonce, '/__non-public__');
+  const withPrivateCsp = <T extends NextResponse>(response: T): T => {
+    response.headers.set('Content-Security-Policy', privateCspHeader);
     return response;
   };
 
@@ -295,7 +320,7 @@ export async function updateSession(request: NextRequest) {
         maintenanceRes.cookies.set(cookie);
       }
       maintenanceRes.headers.set('Retry-After', '600');
-      return withCsp(maintenanceRes);
+      return withPrivateCsp(maintenanceRes);
     }
   }
 
@@ -337,7 +362,7 @@ export async function updateSession(request: NextRequest) {
   if (courseSlugMatch) {
     const { data: courseRow, error: courseError } = await supabase
       .from('courses')
-      .select('id')
+      .select('id, status')
       .eq('slug', courseSlugMatch[1])
       .maybeSingle();
 
@@ -354,7 +379,19 @@ export async function updateSession(request: NextRequest) {
       for (const cookie of supabaseResponse.cookies.getAll()) {
         notFoundResponse.cookies.set(cookie);
       }
-      return withCsp(notFoundResponse);
+      return withPrivateCsp(notFoundResponse);
+    }
+    if (
+      courseError ||
+      !courseRow ||
+      (courseRow.status !== 'published' && courseRow.status !== 'coming_soon')
+    ) {
+      // Staff preview of a draft/archived course (or a lookup error,
+      // where visibility is unproven): the page may render for the
+      // previewer, but GTM must not load and leak the unpublished
+      // slug/price, so the Google CSP hosts are stripped. The course
+      // page likewise withholds its view_item event in this state.
+      supabaseResponse.headers.set('Content-Security-Policy', privateCspHeader);
     }
   }
 

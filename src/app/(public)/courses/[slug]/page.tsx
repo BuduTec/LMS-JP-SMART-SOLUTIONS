@@ -22,6 +22,7 @@ import { Badge } from '@/components/ui/badge';
 import { SITE_CONFIG } from '@/lib/constants';
 import { Course, Module, Lesson, LessonType } from '@/types';
 import { CourseSlideshow } from '@/components/CourseSlideshow';
+import { AnalyticsEvent } from '@/components/analytics/AnalyticsEvent';
 import { courseSlideImages } from '@/lib/course-slides';
 
 export const dynamic = 'force-dynamic';
@@ -462,6 +463,23 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
         nonce={(await headers()).get('x-nonce') ?? undefined}
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
+      {/* GTM Phase 1 view_item: course slug, price and currency only —
+          no personal data. Fires only after cookie consent, and only
+          for publicly visible courses: an admin/instructor previewing
+          a draft/archived course must not send its slug or price to
+          Google. (Middleware also strips the Google CSP hosts for
+          unpublished previews, so the container cannot load there.) */}
+      {priceEntries.length > 0 &&
+        (course.status === 'published' || course.status === 'coming_soon') && (
+        <AnalyticsEvent
+          event="view_item"
+          params={{
+            item_id: course.slug,
+            value: (priceDetails.NGN ?? priceEntries[0]).amount,
+            currency: priceDetails.NGN ? 'NGN' : priceEntries[0].currency,
+          }}
+        />
+      )}
 
       <section className="container-jp">
         <div className="text-xs text-jpmuted flex items-center gap-2 mb-4">
@@ -753,6 +771,7 @@ export default async function CourseDetailPage({ params }: CourseDetailPageProps
               ) : (
                 <Link
                   href={`/checkout/${course.id}`}
+                  prefetch={false}
                   className="btn-primary w-full text-center flex items-center justify-center gap-2 py-3.5 font-bold shadow-lg"
                 >
                   <span>Enrol Now</span>

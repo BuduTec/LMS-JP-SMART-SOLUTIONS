@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { Phone, Mail, MapPin, ArrowUpRight } from 'lucide-react';
 import { SITE_CONFIG, COURSE_CATEGORIES } from '@/lib/constants';
 import { BrandLogo } from '@/components/BrandLogo';
+import { CookieSettingsButton } from '@/components/analytics/CookieSettingsButton';
+import { isAnalyticsEnabled } from '@/lib/analytics';
 
 export function PublicFooter() {
   const currentYear = new Date().getFullYear();
@@ -55,7 +57,7 @@ export function PublicFooter() {
                 </Link>
               </li>
               <li>
-                <Link href="/login" className="hover:text-jpcyan transition-colors">
+                <Link href="/login" prefetch={false} className="hover:text-jpcyan transition-colors">
                   Student Portal
                 </Link>
               </li>
@@ -139,6 +141,7 @@ export function PublicFooter() {
             <Link href="/refunds" className="hover:text-white transition-colors">
               Refund Policy
             </Link>
+            {isAnalyticsEnabled() && <CookieSettingsButton />}
           </div>
         </div>
       </div>
