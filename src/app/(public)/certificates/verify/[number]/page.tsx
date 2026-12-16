@@ -16,7 +16,13 @@ interface VerifyCertificatePageProps {
 }
 
 export default async function VerifyCertificatePage({ params }: VerifyCertificatePageProps) {
-  const { number } = await params;
+  const { number: rawNumber } = await params;
+  let number: string;
+  try {
+    number = decodeURIComponent(rawNumber).trim().toUpperCase();
+  } catch {
+    number = rawNumber.trim().toUpperCase();
+  }
   const supabase = await createAdminClient();
 
   const { data: cert } = await supabase
@@ -84,6 +90,11 @@ export default async function VerifyCertificatePage({ params }: VerifyCertificat
                   <span className="text-jpmuted block">Issuing Authority</span>
                   <span className="font-semibold text-jpdark">{SITE_CONFIG.companyName}</span>
                 </div>
+              </div>
+              <div className="pt-2 text-center">
+                <Link href={`/certificates/view/${cert.certificate_number}`} className="btn-primary text-xs py-2 px-5 font-bold inline-block">
+                  View Certificate
+                </Link>
               </div>
             </CardContent>
           </Card>

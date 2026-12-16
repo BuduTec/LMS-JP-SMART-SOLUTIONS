@@ -536,7 +536,7 @@ export async function sendCertificateIssuedEmail(
   const safeCourse = escapeHtml(courseName || 'your course');
   const safeCertNumber = escapeHtml(certificateNumber);
   const verifyUrl = escapeHtml(
-    buildActionUrl(`/certificates/verify/${encodeURIComponent(certificateNumber)}`)
+    buildActionUrl(`/certificates/view/${encodeURIComponent(certificateNumber)}`)
   );
   const content = `
     <h2>Certificate Issued!</h2>
@@ -544,7 +544,7 @@ export async function sendCertificateIssuedEmail(
     <p>Congratulations on completing <strong>${safeCourse}</strong> and meeting all assessment requirements.</p>
     <p>Your verified certificate has been issued with credential number <code>${safeCertNumber}</code>.</p>
     <div style="text-align: center; margin: 24px 0;">
-      <a href="${verifyUrl}" class="btn">View Verified Certificate</a>
+      <a href="${verifyUrl}" class="btn">View / Download Certificate</a>
     </div>
   `;
   return deliverTrackedEmail({

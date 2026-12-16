@@ -100,13 +100,14 @@ export default async function StudentCertificatesPage() {
               </div>
 
               <div className="pt-3 border-t border-[#EAF0F6]">
-                <Link
-                  href={`/certificates/verify/${cert.certificate_number}`}
-                  target="_blank"
-                  className="btn-outline w-full text-center text-xs py-2 font-bold block"
-                >
-                  View Public Verification
-                </Link>
+                <div className="grid grid-cols-2 gap-2">
+                  <Link href={`/certificates/view/${cert.certificate_number}`} target="_blank" className="btn-primary text-center text-xs py-2 font-bold block">
+                    View / Download
+                  </Link>
+                  <Link href={`/certificates/verify/${cert.certificate_number}`} target="_blank" className="btn-outline text-center text-xs py-2 font-bold block">
+                    Verify
+                  </Link>
+                </div>
               </div>
             </div>
           ))}

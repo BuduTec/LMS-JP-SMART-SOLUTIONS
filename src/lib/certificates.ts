@@ -1,12 +1,37 @@
-import { randomBytes } from 'crypto';
+import { randomInt } from 'crypto';
 import { createAdminClient } from '@/lib/supabase/server';
 import { sendCertificateIssuedEmail } from '@/lib/email';
 
 const MAX_CERT_NUMBER_RETRIES = 4;
 
+/**
+ * Provisional certificate ID supplied on insert.
+ *
+ * The serial is assigned by the database sequence (starting at 36,
+ * continuing Jesse's manual sequence that ended at 035), so the app
+ * cannot know it here. The serial is embedded in the ID only; no
+ * separate S/N is printed on the certificate.
+ * The BEFORE INSERT trigger in migration 20261217000001 rewrites this
+ * value to the final printed/verified form
+ * JP-CERT-YYYY-036-XXXXXXXX, embedding the assigned serial and keeping
+ * this 8-character alphanumeric token as the unguessable suffix.
+ * Apply that migration BEFORE deploying this code: code deployed
+ * first would mint serial-less IDs that the migration cannot fix
+ * retroactively. Migration first is safe with the old code, whose
+ * insert returns the trigger-rewritten final ID.
+ */
+// 32 unambiguous alphanumeric characters (no I, O, 0 or 1): 5 bits per
+// character, so the 8-character suffix carries 40 bits of entropy at the
+// same printed length as the previous 8-character hex suffix (32 bits).
+// Must stay in sync with the alphabet in migration 20261217000001.
+const CERT_TOKEN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 export function generateCertificateNumber(): string {
   const year = new Date().getFullYear();
-  const token = randomBytes(5).toString('hex').toUpperCase();
+  const token = Array.from(
+    { length: 8 },
+    () => CERT_TOKEN_ALPHABET[randomInt(CERT_TOKEN_ALPHABET.length)],
+  ).join('');
   return `JP-CERT-${year}-${token}`;
 }
 
