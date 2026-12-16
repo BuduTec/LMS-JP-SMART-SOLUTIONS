@@ -1,7 +1,8 @@
 import React from 'react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { createClient, createAdminClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/server';
+import { getCurrentAdmin } from '@/lib/current-admin';
 import { formatDate } from '@/lib/utils';
 import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 import { AttemptResetButton } from '@/components/admin/AttemptResetButton';
@@ -19,6 +20,20 @@ const PROGRESS_PAGE_SIZE = 25;
 const MATCHED_STUDENT_CAP = 200;
 const ROLLUP_BATCH_SIZE = 1000;
 const MAX_ROLLUP_ROWS = 10_000;
+
+/**
+ * Server-side log for PostgREST failures (code + message only, no row data)
+ * so live schema drift is diagnosable from platform logs instead of an
+ * opaque page error.
+ */
+function logProgressQueryError(
+  label: string,
+  error: { code?: string; message?: string } | null | undefined
+) {
+  if (error) {
+    console.error('[admin/progress]', label, error.code || '', error.message || '');
+  }
+}
 
 interface AdminProgressPageProps {
   searchParams: Promise<{
@@ -41,17 +56,8 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
   const from = (pageNum - 1) * PAGE_SIZE;
   const progressFrom = (progressPageNum - 1) * PROGRESS_PAGE_SIZE;
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, profile: callerProfile } = await getCurrentAdmin();
   if (!user) redirect('/login?redirect=/admin/progress');
-
-  const { data: callerProfile } = await supabase
-    .from('profiles')
-    .select('role, is_active')
-    .eq('id', user.id)
-    .single();
   if (
     !callerProfile ||
     callerProfile.is_active === false ||
@@ -63,33 +69,36 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
   const adminSupabase = await createAdminClient();
   const nowIso = new Date().toISOString();
 
-  const { data: coursesData, error: coursesError } = await adminSupabase
-    .from('courses')
-    .select('id, title, status')
-    .order('title');
-  if (coursesError) throw new Error('Could not load courses for progress.');
-  const courses = coursesData || [];
-
-  // Optional student search resolution (sanitized PostgREST .or() filter + exact match count)
+  // Optional student search resolution (sanitized PostgREST .or() filter + exact match count).
+  // Courses and the student search are independent: run them together.
   const safeQ = q ? sanitizePostgrestSearch(q) : '';
+  const [coursesResult, matchedResult] = await Promise.all([
+    adminSupabase.from('courses').select('id, title, status').order('title'),
+    safeQ
+      ? adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact' })
+          .or(`full_name.ilike.%${safeQ}%,email.ilike.%${safeQ}%`)
+          .order('id', { ascending: true })
+          .limit(MATCHED_STUDENT_CAP)
+      : Promise.resolve(null),
+  ]);
+  if (coursesResult.error) {
+    logProgressQueryError('courses', coursesResult.error);
+    throw new Error('Could not load courses for progress.');
+  }
+  const courses = coursesResult.data || [];
+
   let matchedStudentIds: string[] | null = null;
   let matchedStudentTotalCount = 0;
   let forceEmptyStudent = false;
-  if (safeQ) {
-    const pattern = `%${safeQ}%`;
-    const {
-      data: matchedProfiles,
-      count: matchedProfilesCount,
-      error: matchedProfilesError,
-    } = await adminSupabase
-      .from('profiles')
-      .select('id', { count: 'exact' })
-      .or(`full_name.ilike.${pattern},email.ilike.${pattern}`)
-      .order('id', { ascending: true })
-      .limit(MATCHED_STUDENT_CAP);
-    if (matchedProfilesError) throw new Error('Could not search students for progress.');
-    matchedStudentIds = (matchedProfiles || []).map((p) => p.id);
-    matchedStudentTotalCount = matchedProfilesCount ?? matchedStudentIds.length;
+  if (matchedResult) {
+    if (matchedResult.error) {
+      logProgressQueryError('student search', matchedResult.error);
+      throw new Error('Could not search students for progress.');
+    }
+    matchedStudentIds = (matchedResult.data || []).map((p) => p.id);
+    matchedStudentTotalCount = matchedResult.count ?? matchedStudentIds.length;
     if (matchedStudentIds.length === 0) forceEmptyStudent = true;
   } else if (q) {
     forceEmptyStudent = true;
@@ -129,36 +138,54 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
     if (courseId) pagedEnrolmentsQuery = pagedEnrolmentsQuery.eq('course_id', courseId);
     if (matchedStudentIds) pagedEnrolmentsQuery = pagedEnrolmentsQuery.in('student_id', matchedStudentIds);
 
+    // Published lessons drive every denominator below; PostgREST caps a
+    // single response (default 1000 rows), so page through all of them
+    // instead of silently undercounting totalLessons. The lessons scan is
+    // independent of the counts/page, so it runs alongside them.
+    const loadLessons = async (): Promise<any[]> => {
+      const rows: any[] = [];
+      for (let offset = 0; ; offset += ROLLUP_BATCH_SIZE) {
+        let lessonsQuery = adminSupabase
+          .from('lessons')
+          .select('id, course_id, type, module:modules!inner(is_published)')
+          .eq('is_published', true)
+          .eq('module.is_published', true)
+          .order('id', { ascending: true })
+          .range(offset, offset + ROLLUP_BATCH_SIZE - 1);
+        if (courseId) lessonsQuery = lessonsQuery.eq('course_id', courseId);
+        const { data: batch, error: lessonsError } = await lessonsQuery;
+        if (lessonsError) {
+          logProgressQueryError('published lessons', lessonsError);
+          throw new Error('Could not load published lessons for progress.');
+        }
+        rows.push(...(batch || []));
+        if (!batch || batch.length < ROLLUP_BATCH_SIZE) break;
+      }
+      return rows;
+    };
+
     const [
       { count: activeCount, error: activeCountError },
       { count: compCount, error: compCountError },
       { data: pagedRows, error: pagedRowsError },
-    ] = await Promise.all([activeCountQuery, completionsCountQuery, pagedEnrolmentsQuery]);
+      loadedLessons,
+    ] = await Promise.all([
+      activeCountQuery,
+      completionsCountQuery,
+      pagedEnrolmentsQuery,
+      loadLessons(),
+    ]);
     if (activeCountError || compCountError || pagedRowsError) {
+      logProgressQueryError('active enrolments count', activeCountError);
+      logProgressQueryError('completions count', compCountError);
+      logProgressQueryError('paged enrolments', pagedRowsError);
       throw new Error('Could not load student progress.');
     }
 
     totalActiveEnrolmentsCount = activeCount ?? 0;
     totalCompletionsCount = compCount ?? 0;
     pagedEnrolments = pagedRows || [];
-
-    // Published lessons drive every denominator below; PostgREST caps a
-    // single response (default 1000 rows), so page through all of them
-    // instead of silently undercounting totalLessons.
-    for (let offset = 0; ; offset += ROLLUP_BATCH_SIZE) {
-      let lessonsQuery = adminSupabase
-        .from('lessons')
-        .select('id, course_id, module_id, type, module:modules!inner(is_published)')
-        .eq('is_published', true)
-        .eq('module.is_published', true)
-        .order('id', { ascending: true })
-        .range(offset, offset + ROLLUP_BATCH_SIZE - 1);
-      if (courseId) lessonsQuery = lessonsQuery.eq('course_id', courseId);
-      const { data: batch, error: lessonsError } = await lessonsQuery;
-      if (lessonsError) throw new Error('Could not load published lessons for progress.');
-      lessonsData.push(...(batch || []));
-      if (!batch || batch.length < ROLLUP_BATCH_SIZE) break;
-    }
+    lessonsData = loadedLessons;
   }
 
   // Query lesson_progress and completions strictly scoped to the visible progress page
@@ -174,25 +201,42 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
   if (pageStudentIds.length > 0 && pageCourseIds.length > 0) {
     // 25 enrolments x many lessons can exceed the PostgREST row cap;
     // page through progress rows so completed counts are not truncated.
-    for (let offset = 0; ; offset += ROLLUP_BATCH_SIZE) {
-      const { data: batch, error: progError } = await adminSupabase
-        .from('lesson_progress')
-        .select('student_id, course_id, lesson_id, completed, coverage_percent')
+    // lesson_progress has NO id column live (PK is (student_id, lesson_id),
+    // see student dashboard / lib/certificates): order by the PK, never id.
+    const loadPageProgress = async (): Promise<any[]> => {
+      const rows: any[] = [];
+      for (let offset = 0; ; offset += ROLLUP_BATCH_SIZE) {
+        const { data: batch, error: progError } = await adminSupabase
+          .from('lesson_progress')
+          .select('student_id, course_id, lesson_id, completed, coverage_percent')
+          .in('student_id', pageStudentIds)
+          .in('course_id', pageCourseIds)
+          .order('student_id', { ascending: true })
+          .order('lesson_id', { ascending: true })
+          .range(offset, offset + ROLLUP_BATCH_SIZE - 1);
+        if (progError) {
+          logProgressQueryError('lesson progress', progError);
+          throw new Error('Could not load lesson progress.');
+        }
+        rows.push(...(batch || []));
+        if (!batch || batch.length < ROLLUP_BATCH_SIZE) break;
+      }
+      return rows;
+    };
+    const [loadedProgress, compResult] = await Promise.all([
+      loadPageProgress(),
+      adminSupabase
+        .from('course_completions')
+        .select('student_id, course_id')
         .in('student_id', pageStudentIds)
-        .in('course_id', pageCourseIds)
-        .order('id', { ascending: true })
-        .range(offset, offset + ROLLUP_BATCH_SIZE - 1);
-      if (progError) throw new Error('Could not load lesson progress.');
-      pageProgressRows.push(...(batch || []));
-      if (!batch || batch.length < ROLLUP_BATCH_SIZE) break;
+        .in('course_id', pageCourseIds),
+    ]);
+    if (compResult.error) {
+      logProgressQueryError('page completions', compResult.error);
+      throw new Error('Could not load course completions.');
     }
-    const { data: compRows, error: compRowsError } = await adminSupabase
-      .from('course_completions')
-      .select('student_id, course_id')
-      .in('student_id', pageStudentIds)
-      .in('course_id', pageCourseIds);
-    if (compRowsError) throw new Error('Could not load course completions.');
-    pageCompletionRows = compRows || [];
+    pageProgressRows = loadedProgress;
+    pageCompletionRows = compResult.data || [];
   }
 
   // Bounded batch rollup for Course Completion Rates (up to MAX_ROLLUP_ROWS = 10,000)
@@ -202,53 +246,10 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
   const completionsRollupTruncated = totalCompletionsCount > MAX_ROLLUP_ROWS;
   const rollupTruncated = enrolmentsRollupTruncated || completionsRollupTruncated;
 
-  if (!forceEmptyStudent && totalActiveEnrolmentsCount > 0) {
-    const targetEnrolments = Math.min(totalActiveEnrolmentsCount, MAX_ROLLUP_ROWS);
-    for (let offset = 0; offset < targetEnrolments; offset += ROLLUP_BATCH_SIZE) {
-      const end = Math.min(offset + ROLLUP_BATCH_SIZE - 1, targetEnrolments - 1);
-      let batchQuery = adminSupabase
-        .from('enrolments')
-        .select('student_id, course_id, course:courses(id, title)')
-        .eq('is_active', true)
-        .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-        .order('enrolled_at', { ascending: false })
-        .order('id', { ascending: false })
-        .range(offset, end);
-      if (courseId) batchQuery = batchQuery.eq('course_id', courseId);
-      if (matchedStudentIds) batchQuery = batchQuery.in('student_id', matchedStudentIds);
-      const { data: batch, error: batchError } = await batchQuery;
-      if (batchError) throw new Error('Could not load completion summary.');
-      if (!batch || batch.length === 0) break;
-      rollupEnrolments.push(...batch);
-      if (batch.length < ROLLUP_BATCH_SIZE) break;
-    }
-
-    const targetCompletions = Math.min(totalCompletionsCount, MAX_ROLLUP_ROWS);
-    for (let offset = 0; offset < targetCompletions; offset += ROLLUP_BATCH_SIZE) {
-      const end = Math.min(offset + ROLLUP_BATCH_SIZE - 1, targetCompletions - 1);
-      let compBatchQuery = adminSupabase
-        .from('course_completions')
-        .select('student_id, course_id')
-        .order('completed_at', { ascending: false })
-        .order('id', { ascending: false })
-        .range(offset, end);
-      if (courseId) compBatchQuery = compBatchQuery.eq('course_id', courseId);
-      if (matchedStudentIds) compBatchQuery = compBatchQuery.in('student_id', matchedStudentIds);
-      const { data: batch, error: compBatchError } = await compBatchQuery;
-      if (compBatchError) throw new Error('Could not load completion summary.');
-      if (!batch || batch.length === 0) break;
-      rollupCompletions.push(...batch);
-      if (batch.length < ROLLUP_BATCH_SIZE) break;
-    }
-  }
-
-  // Paginated assessment attempts (gradebook)
-  let attempts: any[] = [];
-  let totalAttemptsCount = 0;
-
-  const skipAttempts = forceEmptyStudent;
-
-  if (!skipAttempts) {
+  // Assessment attempts depend only on the filters, so start that query
+  // now and let it run alongside the rollup scans below.
+  const loadAttempts = async (): Promise<{ rows: any[]; total: number }> => {
+    if (forceEmptyStudent) return { rows: [], total: 0 };
     let attemptsQuery = adminSupabase
       .from('assessment_attempts')
       .select(
@@ -276,15 +277,83 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
       attemptsQuery = attemptsQuery.is('submitted_at', null);
     }
 
-    const {
-      data: attemptsRows,
-      count,
-      error: attemptsError,
-    } = await attemptsQuery.range(from, from + PAGE_SIZE - 1);
-    if (attemptsError) throw new Error('Could not load assessment attempts.');
-    attempts = attemptsRows || [];
-    totalAttemptsCount = count ?? attempts.length;
+    const { data: attemptsRows, count, error: attemptsError } =
+      await attemptsQuery.range(from, from + PAGE_SIZE - 1);
+    if (attemptsError) {
+      logProgressQueryError('assessment attempts', attemptsError);
+      throw new Error('Could not load assessment attempts.');
+    }
+    const rows = attemptsRows || [];
+    return { rows, total: count ?? rows.length };
+  };
+  const attemptsPromise = loadAttempts();
+
+  if (!forceEmptyStudent && totalActiveEnrolmentsCount > 0) {
+    // Enrolment and completion rollups are independent scans: run both
+    // batch loops together instead of one after the other. Course titles
+    // come from the courses list already loaded above, so the enrolment
+    // scan needs no per-row course embed.
+    const loadRollupEnrolments = async (): Promise<any[]> => {
+      const rows: any[] = [];
+      const targetEnrolments = Math.min(totalActiveEnrolmentsCount, MAX_ROLLUP_ROWS);
+      for (let offset = 0; offset < targetEnrolments; offset += ROLLUP_BATCH_SIZE) {
+        const end = Math.min(offset + ROLLUP_BATCH_SIZE - 1, targetEnrolments - 1);
+        let batchQuery = adminSupabase
+          .from('enrolments')
+          .select('student_id, course_id')
+          .eq('is_active', true)
+          .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+          .order('enrolled_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(offset, end);
+        if (courseId) batchQuery = batchQuery.eq('course_id', courseId);
+        if (matchedStudentIds) batchQuery = batchQuery.in('student_id', matchedStudentIds);
+        const { data: batch, error: batchError } = await batchQuery;
+        if (batchError) {
+          logProgressQueryError('rollup enrolments', batchError);
+          throw new Error('Could not load completion summary.');
+        }
+        if (!batch || batch.length === 0) break;
+        rows.push(...batch);
+        if (batch.length < ROLLUP_BATCH_SIZE) break;
+      }
+      return rows;
+    };
+
+    const loadRollupCompletions = async (): Promise<any[]> => {
+      const rows: any[] = [];
+      const targetCompletions = Math.min(totalCompletionsCount, MAX_ROLLUP_ROWS);
+      for (let offset = 0; offset < targetCompletions; offset += ROLLUP_BATCH_SIZE) {
+        const end = Math.min(offset + ROLLUP_BATCH_SIZE - 1, targetCompletions - 1);
+        let compBatchQuery = adminSupabase
+          .from('course_completions')
+          .select('student_id, course_id')
+          .order('completed_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(offset, end);
+        if (courseId) compBatchQuery = compBatchQuery.eq('course_id', courseId);
+        if (matchedStudentIds) compBatchQuery = compBatchQuery.in('student_id', matchedStudentIds);
+        const { data: batch, error: compBatchError } = await compBatchQuery;
+        if (compBatchError) {
+          logProgressQueryError('rollup completions', compBatchError);
+          throw new Error('Could not load completion summary.');
+        }
+        if (!batch || batch.length === 0) break;
+        rows.push(...batch);
+        if (batch.length < ROLLUP_BATCH_SIZE) break;
+      }
+      return rows;
+    };
+
+    const [loadedEnrolments, loadedCompletions] = await Promise.all([
+      loadRollupEnrolments(),
+      loadRollupCompletions(),
+    ]);
+    rollupEnrolments.push(...loadedEnrolments);
+    rollupCompletions.push(...loadedCompletions);
   }
+
+  const { rows: attempts, total: totalAttemptsCount } = await attemptsPromise;
 
   // Build published lesson count lookup
   const publishedLessonCountByCourse = new Map<string, number>();
@@ -343,10 +412,10 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
     string,
     { title: string; enrolled: number; completed: number; totalLessons: number }
   >();
+  const courseTitleById = new Map(courses.map((c: any) => [c.id, c.title]));
   for (const e of rollupEnrolments) {
-    const courseObj = Array.isArray(e.course) ? e.course[0] : e.course;
     const entry = courseStatsMap.get(e.course_id) || {
-      title: courseObj?.title || 'Course',
+      title: courseTitleById.get(e.course_id) || 'Course',
       enrolled: 0,
       completed: 0,
       totalLessons: publishedLessonCountByCourse.get(e.course_id) || 0,
@@ -404,12 +473,12 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
       <form
         method="GET"
         action="/admin/progress"
-        className="card-jp border border-slate-200 bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+        className="card-jp border border-slate-200 bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start"
       >
         <div>
           <label
             htmlFor="progress-q"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Student Name or Email
           </label>
@@ -425,7 +494,7 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
         <div>
           <label
             htmlFor="progress-courseId"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Course
           </label>
@@ -447,7 +516,7 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
         <div>
           <label
             htmlFor="progress-result"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Attempt Outcome
           </label>
@@ -464,7 +533,9 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div>
+          <div aria-hidden="true" className="hidden sm:block min-h-8 mb-1" />
+          <div className="flex items-center gap-2">
           <button
             type="submit"
             className="flex-1 min-h-[44px] rounded-lg bg-jpblue px-4 py-2 text-xs font-bold text-white hover:opacity-95"
@@ -479,6 +550,7 @@ export default async function AdminProgressPage({ searchParams }: AdminProgressP
               Clear
             </Link>
           )}
+          </div>
         </div>
       </form>
 

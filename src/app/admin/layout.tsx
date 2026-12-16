@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { AdminSidebar } from '@/components/layout/AdminSidebar';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentAdmin } from '@/lib/current-admin';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { ExternalLink } from 'lucide-react';
@@ -18,10 +18,10 @@ export default async function AdminLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // Shared with the page below via React cache(): one getUser + one
+  // profiles query per request, not one pair in the layout and another
+  // in every page.
+  const { supabase, user, profile } = await getCurrentAdmin();
 
   if (!user) {
     redirect('/login?redirect=/admin/dashboard');
@@ -29,11 +29,6 @@ export default async function AdminLayout({
 
   // Role comes ONLY from the profiles table, never from the email address.
   // No profile row, or a non-admin role, means no admin access (fail closed).
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role, full_name, is_active')
-    .eq('id', user.id)
-    .single();
 
   if (
     !profile ||

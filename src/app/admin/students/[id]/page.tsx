@@ -1,7 +1,8 @@
 import React from 'react';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { createClient, createAdminClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/server';
+import { getCurrentAdmin } from '@/lib/current-admin';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import {
   attemptOutcome,
@@ -17,6 +18,7 @@ import { AttemptResetButton } from '@/components/admin/AttemptResetButton';
 import { PaymentRowActions } from '@/components/admin/PaymentActions';
 import { isTestPayment } from '@/lib/payments';
 import { CertificateRowActions } from '@/components/admin/CertificateActions';
+import { resolveEmailVerified } from '@/lib/email-verification';
 import { ArrowLeft, ExternalLink } from 'lucide-react';
 
 interface AdminStudentDetailPageProps {
@@ -29,17 +31,8 @@ export default async function AdminStudentDetailPage({
   const { id } = await params;
   if (!isValidUuid(id)) notFound();
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, profile: callerProfile } = await getCurrentAdmin();
   if (!user) redirect(`/login?redirect=/admin/students/${id}`);
-
-  const { data: callerProfile } = await supabase
-    .from('profiles')
-    .select('role, is_active')
-    .eq('id', user.id)
-    .single();
   if (
     !callerProfile ||
     callerProfile.is_active === false ||
@@ -114,29 +107,38 @@ export default async function AdminStudentDetailPage({
 
   // Page through progress rows: one student across many lessons can exceed
   // the PostgREST single-response cap (default 1000 rows).
-  const progressRows: any[] = [];
-  for (let offset = 0; ; offset += 1000) {
-    const { data: batch, error: progressError } = await adminSupabase
-      .from('lesson_progress')
-      .select('course_id, lesson_id, completed, coverage_percent, updated_at')
-      .eq('student_id', id)
-      .order('id', { ascending: true })
-      .range(offset, offset + 999);
-    if (progressError) throw new Error('Could not load student lesson progress.');
-    progressRows.push(...(batch || []));
-    if (!batch || batch.length < 1000) break;
-  }
-
-  // Fetch published lesson counts for all enrolled courses
+  // lesson_progress has NO id column live (PK is (student_id, lesson_id)):
+  // order by lesson_id, never id.
+  const loadProgressRows = async (): Promise<any[]> => {
+    const rows: any[] = [];
+    for (let offset = 0; ; offset += 1000) {
+      const { data: batch, error: progressError } = await adminSupabase
+        .from('lesson_progress')
+        .select('course_id, lesson_id, completed, coverage_percent, updated_at')
+        .eq('student_id', id)
+        .order('lesson_id', { ascending: true })
+        .range(offset, offset + 999);
+      if (progressError) {
+        console.error(
+          '[admin/students] lesson progress',
+          progressError.code || '',
+          progressError.message || ''
+        );
+        throw new Error('Could not load student lesson progress.');
+      }
+      rows.push(...(batch || []));
+      if (!batch || batch.length < 1000) break;
+    }
+    return rows;
+  };
+  // Fetch published lessons for all enrolled courses (independent of the
+  // progress scan, so both run together below).
   const enrolledCourseIds = Array.from(
     new Set((enrolments || []).map((e: any) => e.course_id).filter(Boolean))
   );
-  const lessonCountByCourse = new Map<string, number>();
-  const videoLessonCountByCourse = new Map<string, number>();
-  let publishedLessonIds = new Set<string>();
-  let publishedVideoLessonIds = new Set<string>();
-  if (enrolledCourseIds.length > 0) {
-    const lessons: any[] = [];
+  const loadLessons = async (): Promise<any[]> => {
+    const rows: any[] = [];
+    if (enrolledCourseIds.length === 0) return rows;
     for (let offset = 0; ; offset += 1000) {
       const { data: batch, error: lessonsError } = await adminSupabase
         .from('lessons')
@@ -146,10 +148,35 @@ export default async function AdminStudentDetailPage({
         .eq('module.is_published', true)
         .order('id', { ascending: true })
         .range(offset, offset + 999);
-      if (lessonsError) throw new Error('Could not load lessons for this student.');
-      lessons.push(...(batch || []));
+      if (lessonsError) {
+        console.error(
+          '[admin/students] lessons',
+          lessonsError.code || '',
+          lessonsError.message || ''
+        );
+        throw new Error('Could not load lessons for this student.');
+      }
+      rows.push(...(batch || []));
       if (!batch || batch.length < 1000) break;
     }
+    return rows;
+  };
+
+  // Auth-derived email verification (profiles.email_verified is a stale
+  // copy for e.g. super_admin) runs alongside both scans.
+  const [progressRows, lessons, emailVerifiedById] = await Promise.all([
+    loadProgressRows(),
+    loadLessons(),
+    resolveEmailVerified(adminSupabase, [student], { includeStudents: true }),
+  ]);
+  const emailVerified =
+    emailVerifiedById.get(student.id) ?? Boolean(student.email_verified);
+
+  const lessonCountByCourse = new Map<string, number>();
+  const videoLessonCountByCourse = new Map<string, number>();
+  let publishedLessonIds = new Set<string>();
+  let publishedVideoLessonIds = new Set<string>();
+  if (lessons.length > 0) {
     publishedLessonIds = new Set(lessons.map((l: any) => l.id));
     publishedVideoLessonIds = new Set(
       lessons.filter((l: any) => l.type === 'video').map((l: any) => l.id)
@@ -246,7 +273,7 @@ export default async function AdminStudentDetailPage({
             </div>
             <p className="text-xs sm:text-sm text-jpmuted mt-1 break-all">
               {student.email} {student.phone ? `· ${student.phone}` : ''} ·{' '}
-              {student.email_verified ? 'Email verified' : 'Email unverified'}
+              {emailVerified ? 'Email verified' : 'Email unverified'}
             </p>
           </div>
         </div>
@@ -254,7 +281,7 @@ export default async function AdminStudentDetailPage({
         <StudentAccountQuickActions
           studentId={student.id}
           isActive={student.is_active !== false}
-          emailVerified={Boolean(student.email_verified)}
+          emailVerified={emailVerified}
         />
       </div>
 

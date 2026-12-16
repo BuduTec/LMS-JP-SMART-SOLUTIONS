@@ -1,7 +1,8 @@
 import React from 'react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { createClient, createAdminClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/server';
+import { getCurrentAdmin } from '@/lib/current-admin';
 import { formatDate } from '@/lib/utils';
 import { Pagination, parsePageParam } from '@/components/ui/Pagination';
 import {
@@ -42,17 +43,8 @@ export default async function AdminCertificatesPage({
   const statusFilter = rawStatus === 'valid' || rawStatus === 'revoked' ? rawStatus : '';
   const from = (pageNum - 1) * PAGE_SIZE;
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, profile: callerProfile } = await getCurrentAdmin();
   if (!user) redirect('/login?redirect=/admin/certificates');
-
-  const { data: callerProfile } = await supabase
-    .from('profiles')
-    .select('role, is_active')
-    .eq('id', user.id)
-    .single();
   if (
     !callerProfile ||
     callerProfile.is_active === false ||
@@ -228,18 +220,19 @@ export default async function AdminCertificatesPage({
         courses={coursesData || []}
         callerRole={callerProfile.role}
         totalStudentCount={totalStudentCount ?? (studentsData || []).length}
+        certificatesEnabled={Boolean(settings?.certificates_enabled)}
       />
 
       {/* Search / Filter */}
       <form
         method="GET"
         action="/admin/certificates"
-        className="card-jp border border-slate-200 bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+        className="card-jp border border-slate-200 bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start"
       >
         <div>
           <label
             htmlFor="cert-q"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Certificate # or Student
           </label>
@@ -255,7 +248,7 @@ export default async function AdminCertificatesPage({
         <div>
           <label
             htmlFor="cert-courseId"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Course
           </label>
@@ -277,7 +270,7 @@ export default async function AdminCertificatesPage({
         <div>
           <label
             htmlFor="cert-status"
-            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            className="flex min-h-8 items-end text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Validity Status
           </label>
@@ -293,7 +286,9 @@ export default async function AdminCertificatesPage({
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div>
+          <div aria-hidden="true" className="hidden sm:block min-h-8 mb-1" />
+          <div className="flex items-center gap-2">
           <button
             type="submit"
             className="flex-1 min-h-[44px] rounded-lg bg-jpblue px-4 py-2 text-xs font-bold text-white hover:opacity-95"
@@ -308,6 +303,7 @@ export default async function AdminCertificatesPage({
               Clear
             </Link>
           )}
+          </div>
         </div>
       </form>
 
