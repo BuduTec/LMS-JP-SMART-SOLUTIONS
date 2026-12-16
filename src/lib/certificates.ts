@@ -276,6 +276,11 @@ export async function issueCertificate(studentId: string, courseId: string) {
     supabase.from('profiles').select('email, full_name').eq('id', studentId).maybeSingle(),
     supabase.from('courses').select('title').eq('id', courseId).maybeSingle(),
   ]);
+  // Surface the email result to the caller: a silently swallowed
+  // failure left admins/students believing an email was on its way
+  // when none was sent (17 Dec 2026).
+  let emailSent = false;
+  let emailError: string | null = null;
   if (studentProfile?.email) {
     const studentName =
       studentProfile.full_name || studentProfile.email.split('@')[0] || 'Student';
@@ -286,12 +291,17 @@ export async function issueCertificate(studentId: string, courseId: string) {
       certificate.certificate_number,
       { userId: studentId, eventKey: `certificate:${certificate.id}` }
     );
+    emailSent = certEmailRes.success;
     if (!certEmailRes.success) {
+      emailError = certEmailRes.error;
       console.error('[certificates] Failed to send certificate issued email:', certEmailRes.error);
     }
+  } else {
+    emailError = 'No email address on the student profile.';
+    console.error('[certificates] Certificate issued but student profile has no email.');
   }
 
-  return { success: true, certificate, alreadyIssued: false };
+  return { success: true, certificate, alreadyIssued: false, emailSent, emailError };
 }
 
 export async function revokeCertificate(certificateId: string, reason: string) {

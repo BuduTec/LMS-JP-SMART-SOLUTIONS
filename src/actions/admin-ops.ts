@@ -2058,6 +2058,53 @@ async function checkCertificateHardGates(
   return { ok: true };
 }
 
+/**
+ * (Re)send the certificate-issued email and report the outcome in
+ * plain words for the admin success message. Issuing a certificate
+ * the student already holds used to return success with NO email
+ * sent at all, and fresh-issue email failures were swallowed, so
+ * "issued" did not mean an email was on its way (17 Dec 2026).
+ * A fresh event key per resend stops the email dedupe from
+ * suppressing an admin-initiated resend.
+ */
+async function sendCertificateEmailForAdmin(
+  adminSupabase: Awaited<ReturnType<typeof createAdminClient>>,
+  params: {
+    certificateId: string;
+    certificateNumber: string;
+    studentId: string;
+    courseId: string;
+    resend: boolean;
+  }
+): Promise<string> {
+  const [{ data: studentProfile }, { data: course }] = await Promise.all([
+    adminSupabase
+      .from('profiles')
+      .select('email, full_name')
+      .eq('id', params.studentId)
+      .maybeSingle(),
+    adminSupabase.from('courses').select('title').eq('id', params.courseId).maybeSingle(),
+  ]);
+  if (!studentProfile?.email) {
+    return 'No email was sent: the student profile has no email address.';
+  }
+  const result = await sendCertificateIssuedEmail(
+    studentProfile.email,
+    studentProfile.full_name || studentProfile.email.split('@')[0] || 'Student',
+    course?.title || 'your course',
+    params.certificateNumber,
+    {
+      userId: params.studentId,
+      eventKey: params.resend
+        ? `certificate:${params.certificateId}:resent:${new Date().toISOString()}`
+        : `certificate:${params.certificateId}`,
+    }
+  );
+  return result.success
+    ? `Certificate email ${params.resend ? 're-sent' : 'sent'} to ${studentProfile.email}.`
+    : `Certificate email could NOT be sent to ${studentProfile.email}: ${result.error}`;
+}
+
 export async function adminRevokeCertificateAction(
   certificateId: string,
   reasonInput: string
@@ -2332,8 +2379,9 @@ export async function adminReissueCertificateAction(
     { eventKey: `certificate:${cert.id}:reissued:${nowIso}` }
   );
 
+  let reissueEmailNote = 'No email was sent: the student profile has no email address.';
   if (studentProfile?.email) {
-    await sendCertificateIssuedEmail(
+    const emailResult = await sendCertificateIssuedEmail(
       studentProfile.email,
       studentProfile.full_name || studentProfile.email.split('@')[0] || 'Student',
       course?.title || 'your course',
@@ -2343,6 +2391,9 @@ export async function adminReissueCertificateAction(
         eventKey: `certificate:${cert.id}:reissued:${nowIso}`,
       }
     );
+    reissueEmailNote = emailResult.success
+      ? `Certificate email sent to ${studentProfile.email}.`
+      : `Certificate email could NOT be sent to ${studentProfile.email}: ${emailResult.error}`;
   }
 
   await writeAuditLog(
@@ -2367,7 +2418,7 @@ export async function adminReissueCertificateAction(
   revalidatePath(`/admin/students/${cert.student_id}`);
   revalidatePath('/student/certificates');
   revalidatePath(`/certificates/verify/${cert.certificate_number}`);
-  return { success: `Certificate ${cert.certificate_number} reissued.` };
+  return { success: `Certificate ${cert.certificate_number} reissued. ${reissueEmailNote}` };
 }
 
 export async function adminIssueCertificateAction(
@@ -2426,8 +2477,17 @@ export async function adminIssueCertificateAction(
     if (existing.is_valid === false || existing.revoked_at) {
       return adminReissueCertificateAction(existing.id, overrideEligibility);
     }
+    // Already issued: re-send the certificate email instead of
+    // silently sending nothing, and say so in the result.
+    const emailNote = await sendCertificateEmailForAdmin(adminSupabase, {
+      certificateId: existing.id,
+      certificateNumber: existing.certificate_number,
+      studentId,
+      courseId,
+      resend: true,
+    });
     return {
-      success: `Student already holds active certificate #${existing.certificate_number}.`,
+      success: `Student already holds active certificate #${existing.certificate_number}. ${emailNote}`,
     };
   }
 
@@ -2465,7 +2525,11 @@ export async function adminIssueCertificateAction(
     revalidatePath('/admin/certificates');
     revalidatePath(`/admin/students/${studentId}`);
     return {
-      success: `Issued certificate #${result.certificate.certificate_number}.`,
+      success:
+        `Issued certificate #${result.certificate.certificate_number}. ` +
+        (result.emailSent
+          ? 'Certificate email sent to the student.'
+          : `Certificate email could NOT be sent: ${result.emailError || 'unknown error'}`),
     };
   }
 
@@ -2553,8 +2617,15 @@ export async function adminIssueCertificateAction(
         if (raceRow.is_valid === false || raceRow.revoked_at) {
           return adminReissueCertificateAction(raceRow.id, overrideEligibility);
         }
+        const emailNote = await sendCertificateEmailForAdmin(adminSupabase, {
+          certificateId: raceRow.id,
+          certificateNumber: raceRow.certificate_number,
+          studentId,
+          courseId,
+          resend: true,
+        });
         return {
-          success: `Student already holds active certificate #${raceRow.certificate_number}.`,
+          success: `Student already holds active certificate #${raceRow.certificate_number}. ${emailNote}`,
         };
       }
     }
@@ -2597,14 +2668,18 @@ export async function adminIssueCertificateAction(
     { eventKey: `certificate:${inserted.id}` }
   );
 
+  let overrideEmailNote = 'No email was sent: the student profile has no email address.';
   if (studentProfile?.email) {
-    await sendCertificateIssuedEmail(
+    const emailResult = await sendCertificateIssuedEmail(
       studentProfile.email,
       studentProfile.full_name || studentProfile.email.split('@')[0] || 'Student',
       course?.title || 'your course',
       inserted.certificate_number,
       { userId: studentId, eventKey: `certificate:${inserted.id}` }
     );
+    overrideEmailNote = emailResult.success
+      ? `Certificate email sent to ${studentProfile.email}.`
+      : `Certificate email could NOT be sent to ${studentProfile.email}: ${emailResult.error}`;
   }
 
   await writeAuditLog(
@@ -2625,7 +2700,7 @@ export async function adminIssueCertificateAction(
   revalidatePath(`/admin/students/${studentId}`);
   revalidatePath('/student/certificates');
   return {
-    success: `Issued certificate #${inserted.certificate_number} (Super Admin override).`,
+    success: `Issued certificate #${inserted.certificate_number} (Super Admin override). ${overrideEmailNote}`,
   };
 }
 
