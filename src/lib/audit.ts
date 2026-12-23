@@ -62,6 +62,7 @@ export const AUDIT_EVENT_ACTIONS = [
   'assignment.graded',
   'blog_post_saved',
   'blog_post_deleted',
+  'blog_preview_created',
 ] as const;
 
 /**

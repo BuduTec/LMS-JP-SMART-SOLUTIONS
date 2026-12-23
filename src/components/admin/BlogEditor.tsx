@@ -8,7 +8,7 @@ import { BlockNoteView } from '@blocknote/mantine';
 import type { PartialBlock } from '@blocknote/core';
 import '@blocknote/core/fonts/inter.css';
 import '@blocknote/mantine/style.css';
-import { saveBlogPost, deleteBlogPost } from '@/actions/blog';
+import { saveBlogPost, deleteBlogPost, createBlogPreviewUrl } from '@/actions/blog';
 import { bodyToInitialBlocks, slugify } from '@/lib/blog-body';
 
 export type BlogPostForm = {
@@ -43,22 +43,26 @@ export function BlogEditor({ initial }: { initial: BlogPostForm }) {
   const set = (key: keyof BlogPostForm, value: string) =>
     setForm((prev) => ({ ...prev, [key]: value }));
 
+  async function persist(status: 'draft' | 'published') {
+    return saveBlogPost({
+      id: form.id,
+      title: form.title,
+      slug: form.slug || slugify(form.title),
+      excerpt: form.excerpt,
+      category: form.category,
+      author: form.author,
+      coverImage: form.cover_image,
+      seoTitle: form.seo_title,
+      seoDescription: form.seo_description,
+      status,
+      blocks: editor.document,
+    });
+  }
+
   async function save(status: 'draft' | 'published') {
     setSaving(true);
     try {
-      const result = await saveBlogPost({
-        id: form.id,
-        title: form.title,
-        slug: form.slug || slugify(form.title),
-        excerpt: form.excerpt,
-        category: form.category,
-        author: form.author,
-        coverImage: form.cover_image,
-        seoTitle: form.seo_title,
-        seoDescription: form.seo_description,
-        status,
-        blocks: editor.document,
-      });
+      await persist(status);
       toast.success(
         status === 'published'
           ? 'Published. It appears on the blog within 5 minutes.'
@@ -66,9 +70,37 @@ export function BlogEditor({ initial }: { initial: BlogPostForm }) {
       );
       router.push('/admin/blog');
       router.refresh();
-      void result;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Save failed.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function preview() {
+    const win = window.open('', '_blank');
+    if (win) win.opener = null;
+    setSaving(true);
+    try {
+      let id = form.id;
+      if (form.status !== 'published') {
+        // Preview exactly what is in the editor: save the draft first.
+        // A published post is never demoted to draft for a preview.
+        const result = await persist('draft');
+        id = result.id;
+        setForm((prev) => ({ ...prev, id: result.id, slug: result.slug, status: 'draft' }));
+        toast.success('Draft saved. Opening preview.');
+      } else if (!id) {
+        throw new Error('Save the post before previewing it.');
+      } else {
+        toast('Preview shows the saved published version. Unsaved edits are not included.');
+      }
+      const url = await createBlogPreviewUrl(id);
+      if (win) win.location.href = url;
+      else window.location.href = url;
+    } catch (err) {
+      win?.close();
+      toast.error(err instanceof Error ? err.message : 'Preview failed.');
     } finally {
       setSaving(false);
     }
@@ -202,6 +234,14 @@ export function BlogEditor({ initial }: { initial: BlogPostForm }) {
           className="min-h-[44px] rounded-full border border-slate-300 px-6 py-2.5 text-sm font-bold text-slate-700 disabled:opacity-50"
         >
           Save draft
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={preview}
+          className="min-h-[44px] rounded-full border border-jpblue px-6 py-2.5 text-sm font-bold text-jpblue disabled:opacity-50"
+        >
+          Preview
         </button>
         {form.id && (
           <button
