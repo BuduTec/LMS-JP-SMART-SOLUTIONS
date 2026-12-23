@@ -60,6 +60,8 @@ export const AUDIT_EVENT_ACTIONS = [
   'broadcast.live_send_blocked',
   'assignment.created',
   'assignment.graded',
+  'blog_post_saved',
+  'blog_post_deleted',
 ] as const;
 
 /**
