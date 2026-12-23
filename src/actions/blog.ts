@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/roles';
 import { writeAuditLog } from '@/lib/audit';
 import { encodeBlockNoteBody, slugify } from '@/lib/blog-body';
+import { createBlogPreviewToken } from '@/lib/blog-preview';
 
 /**
  * Blog publishing for blog.jpsmartsolutions.com.
@@ -77,7 +78,7 @@ export async function saveBlogPost(
       .select('published_at')
       .eq('id', id)
       .single();
-    const { error } = await supabase
+    const { data: updated, error } = await supabase
       .from('blog_posts')
       .update({
         ...row,
@@ -86,8 +87,12 @@ export async function saveBlogPost(
             ? (existing?.published_at ?? new Date().toISOString())
             : (existing?.published_at ?? null),
       })
-      .eq('id', id);
+      .eq('id', id)
+      .select('id');
     if (error) throw new Error(error.message);
+    if (!updated || updated.length === 0) {
+      throw new Error('Post not found. It may have been deleted.');
+    }
   } else {
     const { data, error } = await supabase
       .from('blog_posts')
@@ -112,8 +117,42 @@ export async function saveBlogPost(
 export async function deleteBlogPost(id: string): Promise<void> {
   const caller = await requireRole(['admin', 'super_admin']);
   const supabase = await createClient();
-  const { error } = await supabase.from('blog_posts').delete().eq('id', id);
+  const { data: deleted, error } = await supabase
+    .from('blog_posts')
+    .delete()
+    .eq('id', id)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!deleted || deleted.length === 0) {
+    throw new Error('Post not found. It may have been deleted.');
+  }
   await writeAuditLog(caller.userId, 'blog_post_deleted', 'blog_posts', id);
   revalidatePath('/admin/blog');
+}
+
+
+/**
+ * Creates a short-lived signed preview link for one saved post.
+ * Admin/super_admin + MFA are enforced by requireRole before signing.
+ * The token is bound to this post id and slug and expires in 15 minutes.
+ * The blog site cannot read drafts itself; it forwards the token to
+ * /api/blog-preview, which verifies it before returning the draft.
+ */
+export async function createBlogPreviewUrl(id: string): Promise<string> {
+  const caller = await requireRole(['admin', 'super_admin']);
+  const cleanId = clean(id, 80);
+  if (!cleanId) throw new Error('Post not found.');
+  const supabase = await createClient();
+  const { data: post, error } = await supabase
+    .from('blog_posts')
+    .select('id,slug,status')
+    .eq('id', cleanId)
+    .single();
+  if (error || !post) throw new Error('Post not found. It may have been deleted.');
+  const token = await createBlogPreviewToken(post.id as string, post.slug as string);
+  await writeAuditLog(caller.userId, 'blog_preview_created', 'blog_posts', post.id as string, {
+    slug: post.slug,
+    status: post.status,
+  });
+  return `https://blog.jpsmartsolutions.com/preview/${encodeURIComponent(post.slug as string)}?token=${encodeURIComponent(token)}`;
 }

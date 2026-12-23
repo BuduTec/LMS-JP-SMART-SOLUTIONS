@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
+import { BlogPreviewButton } from '@/components/admin/BlogPreviewButton';
 
 export const dynamic = 'force-dynamic';
 
@@ -88,12 +89,15 @@ export default async function AdminBlogPage() {
                       : '-'}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <Link
-                      href={`/admin/blog/${post.id}`}
-                      className="font-bold text-jpblue hover:underline"
-                    >
-                      Edit
-                    </Link>
+                    <span className="inline-flex items-center gap-4">
+                      <BlogPreviewButton id={post.id} />
+                      <Link
+                        href={`/admin/blog/${post.id}`}
+                        className="font-bold text-jpblue hover:underline"
+                      >
+                        Edit
+                      </Link>
+                    </span>
                   </td>
                 </tr>
               ))}
