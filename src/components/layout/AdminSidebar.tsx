@@ -28,6 +28,7 @@ import {
   Layers,
   Mail,
   ClipboardCheck,
+  Newspaper,
 } from 'lucide-react';
 import { signOut } from '@/actions/auth';
 import { BrandLogo } from '@/components/BrandLogo';
@@ -74,6 +75,7 @@ export function AdminSidebar({ role }: { role?: string }) {
         { name: 'Notifications', href: '/admin/notifications', icon: Bell },
         { name: 'Assignments & Grading', href: '/admin/assignments', icon: ClipboardCheck },
         { name: 'Email Broadcast', href: '/admin/broadcasts', icon: Mail },
+        { name: 'Blog', href: '/admin/blog', icon: Newspaper },
       ],
     },
     {
