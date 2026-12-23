@@ -1,4 +1,5 @@
 import React from 'react';
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowRight, BookOpen, Award, CheckCircle2, Zap, Sparkles, Users } from 'lucide-react';
 import { createPublicClient } from '@/lib/supabase/server';
@@ -7,6 +8,14 @@ import { COURSE_CATEGORIES, SITE_CONFIG } from '@/lib/constants';
 import { Course } from '@/types';
 
 export const revalidate = 60;
+
+// Homepage only: canonical lives on this page, not in the root layout,
+// so it is not inherited by every other route.
+export const metadata: Metadata = {
+  alternates: {
+    canonical: 'https://academy.jpsmartsolutions.com/',
+  },
+};
 
 export default async function HomePage() {
   let courses: Course[] = [];
