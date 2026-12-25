@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { verifyBlogPreviewToken } from '@/lib/blog-preview';
 import { createAdminClient } from '@/lib/supabase/server';
+import {
+  BLOG_BASE_SELECT,
+  BLOG_EXTENDED_SELECT,
+  isMissingBlogSchemaError,
+} from '@/lib/blog-admin';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -36,13 +41,28 @@ export async function POST(request: Request) {
 
   try {
     const supabase = await createAdminClient();
-    const { data: post, error } = await supabase
+    // Extended fields (tags, FAQ, author profile, SEO extras, ...) so the
+    // blog preview can render exactly what publishing will show. Before
+    // the blog-admin migration those columns do not exist; fall back to
+    // the base columns instead of failing every preview.
+    let result = await supabase
       .from('blog_posts')
-      .select('id,title,slug,excerpt,body,cover_image,category,author,status,seo_title,seo_description,published_at,created_at')
+      .select(BLOG_EXTENDED_SELECT)
       .eq('id', payload.id)
       .eq('slug', payload.slug)
-      .single();
-    if (error || !post) {
+      .maybeSingle();
+    if (result.error && isMissingBlogSchemaError(result.error)) {
+      result = await supabase
+        .from('blog_posts')
+        .select(BLOG_BASE_SELECT)
+        .eq('id', payload.id)
+        .eq('slug', payload.slug)
+        .maybeSingle();
+    }
+    const post = result.data as { status?: string } | null;
+    // A trashed post is never previewable, even with a token minted
+    // before it was trashed.
+    if (result.error || !post || post.status === 'trash') {
       return NextResponse.json({ error: 'Not found' }, { status: 404, headers: HEADERS });
     }
     return NextResponse.json({ post }, { headers: HEADERS });
