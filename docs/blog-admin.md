@@ -6,13 +6,63 @@ published, due rows with the anon key.
 
 ## Apply order
 
-1. Apply `supabase/migrations/20261225000001_blog_admin_workflow.sql`.
+1. Apply `supabase/migrations/20261225000001_blog_admin_workflow.sql`
+   to the LMS Supabase project first.
    It is idempotent and re-runnable. It creates `blog_posts` only if
    missing, adds the extended columns, creates `blog_post_versions` and
    `blog_slug_redirects`, replaces the `blog_posts` RLS policies, and
    adds the workflow guard trigger, the views RPC and
    `publish_due_blog_posts()`.
-2. Deploy this code.
+2. Deploy this code (the LMS admin).
+3. Only then deploy or update the public blog
+   (blog.jpsmartsolutions.com) to read the extended fields, follow
+   slug redirects and call the views RPC. The blog must never be
+   deployed expecting columns, policies or RPCs that the LMS
+   migration has not created yet.
+
+## Pre-merge checklist (none of this is done yet)
+
+This migration has not been executed against any live database, and
+the deploy order and roles have not been verified live. Do not merge
+or deploy on the strength of the code review alone. Before merging:
+
+- [ ] Staging: apply the migration to a staging copy of the LMS
+      Supabase project, then apply it a second time. Both runs must
+      succeed (idempotent), with no preflight abort left unresolved.
+- [ ] Staging: smoke-test as an Editor (`admin`) and as a Publisher
+      (`super_admin`): create, submit, approve, schedule, publish,
+      trash, restore, preview (including selecting Published and
+      clicking Preview on a draft, which must stay a draft), autosave
+      versions, slug rename redirect, export, and a direct PostgREST
+      attempt by an Editor to publish, to insert a version with a
+      future `created_at`, and to store a `javascript:` link or image
+      URL in the article body. All three direct attempts must fail or
+      be neutralised by the database.
+- [ ] Live snapshot, before applying anything live: record the
+      current `blog_posts` schema (columns and constraints), every
+      RLS policy on `blog_posts` (query in the migration header),
+      every profile role (`admin` / `super_admin`, active or not),
+      and any duplicate, null or malformed slugs. The migration drops
+      and recreates the `blog_posts` policies and aborts on duplicate
+      slugs, so this snapshot is the record of what was replaced and
+      the list of rows to fix by hand first.
+- [ ] Confirm Jesse Ekwe holds an active `super_admin` profile (the
+      Publisher role) before deploying. After this change an `admin`
+      can no longer publish, schedule, approve, trash or export, so
+      deploying before a Publisher exists locks publishing. Confirm
+      in `profiles`, not from memory, and confirm he can sign in.
+- [ ] Confirm the scheduling promotion path that will actually run
+      (pg_cron job `jp-blog-publish-due`, or an external scheduler
+      with `CRON_SECRET` set), or accept lazy promotion only.
+- [ ] Apply in order: LMS migration first, then this LMS code, then
+      the public blog changes. Re-check the live blog still reads
+      published posts after each step.
+- [ ] After deploy: one real draft-to-published pass by the
+      Publisher, one Editor pass confirming publish is refused, and
+      a check that a renamed slug redirects on the public blog.
+
+Until every box is ticked with evidence, treat workflow statuses,
+versions, redirects, views and scheduling as unverified live.
 
 If the code deploys first, it degrades gracefully: the list and editor
 show a "migration not applied" banner, Draft/Published saves keep working
@@ -35,13 +85,23 @@ existing data cannot satisfy the new rules: duplicate, null or
 malformed slugs; unknown or null statuses; non-array `faq` or
 `reference_links`; tags/FAQ/reference items outside the app caps; URL
 fields that are not `https://` or site-relative (`/path`, never
-`//host`); or a `body` over 1 MiB. It never silently demotes a status
+`//host`, never with credentials such as `user:pass@host`); a
+BlockNote `body` with unknown block types or props, or a link,
+image, video, audio or file URL that breaks the same URL rule; or a
+`body` over 1 MiB. It never silently demotes a status
 or wipes a field. Fix the listed rows by hand and re-run. A content
 validation trigger then enforces the same rules on every write,
 including direct PostgREST and service-role writes, so other writers
 (the blog project, jobs) must use lowercase hyphenated slugs and
 `https://` or site-relative URLs too. `http:`, `javascript:` and
-`data:` links are rejected in the app and in the database.
+`data:` links are rejected in the app and in the database, including
+link hrefs and image/video/audio/file URLs inside the article body:
+the app validator (`validateBlogBlocks`) allows only the BlockNote
+default block types and props, with bounded depth and count, and the
+database trigger (`blog_body_blocks_are_valid`) is the backstop for
+writes that bypass the app. Legacy plain-text bodies without the
+`blocknote:v1` prefix are left alone, as the blog renders them as
+paragraphs.
 
 ## Permissions: admin = Editor, super_admin = Publisher
 
@@ -96,6 +156,17 @@ only from Trash, so nothing is one click from gone.
 Unpublishing keeps the original `published_at`, so republishing keeps
 the original date unless a Publisher sets a new one.
 
+Preview never changes workflow state. Clicking Preview saves the
+content under the already-saved status (Draft for a new post) and
+keeps the stored publish date, whatever status is selected in the
+editor: selecting Published or Scheduled and clicking Preview does
+not publish or schedule. A Published post is previewed exactly as
+stored, with unsaved edits excluded. Only the explicit Save button
+(Publish now / Schedule post / Save as ...) applies the selected
+status. This is enforced in the editor UI and again in the server
+action (`intent: "preview"` in `saveBlogPost` ignores the requested
+status and date), so a buggy client cannot publish by previewing.
+
 ## Scheduling
 
 A scheduled post is `status = 'scheduled'` with a future
@@ -134,8 +205,17 @@ stays hidden until one does, so set up path 1 or 2 for real scheduling.
   change a live article. Each snapshot is capped at 1 MiB in the app
   and in the database, inserts require Editor/Publisher with
   `created_by` equal to the caller, and a database prune trigger keeps
-  only the latest 50 versions per post. Versions are immutable (no
-  UPDATE policy) and can be restored into the editor; saving then
+  only the latest 50 versions per post. Version `id` and `created_at`
+  are server-generated: authenticated clients cannot supply them
+  (column-level INSERT grant), a guard trigger forces `now()` for any
+  other writer, and pruning orders by the generated identity sequence
+  `seq` (insertion order), never by a client-supplied timestamp. A
+  direct PostgREST insert dated year 9999 therefore cannot poison the
+  history and prune out legitimate versions. Versions are immutable:
+  there is no UPDATE grant or policy, and the guard trigger rejects
+  updates. Snapshot blocks and URL fields are validated by the same
+  guard trigger, so a version cannot store an unsafe link either.
+  Versions can be restored into the editor; saving then
   applies them. A Publisher can read every version; an Editor can read
   their own versions plus versions of Draft, In review and Archived
   posts, not a Publisher's unpublished edits to a live post.

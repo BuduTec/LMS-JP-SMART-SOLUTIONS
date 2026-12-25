@@ -25,6 +25,7 @@ import {
   analyseBlogSeo,
   blogCapability,
   parseTags,
+  previewSaveStatus,
   type BlogFaqItem,
   type BlogPostSnapshot,
   type BlogReference,
@@ -362,11 +363,13 @@ export function BlogEditor({
     setBlocksTick((tick) => tick + 1);
   }
 
-  async function persist(status: BlogStatus) {
+  async function persist(status: BlogStatus, intent: 'save' | 'preview' = 'save') {
+    const selectedStatus = formRef.current.status;
     const result = await saveBlogPost({
       ...snapshot(),
       id: formRef.current.id,
       status,
+      intent,
     });
     result.warnings.forEach((warning) => toast(warning, { duration: 9000 }));
     dirtyRef.current = false;
@@ -375,7 +378,14 @@ export function BlogEditor({
     } catch {
       // Ignore.
     }
-    setForm((prev) => ({ ...prev, id: result.id, slug: result.slug, status: result.status }));
+    // A preview save keeps the editor's selected status selected (it
+    // was not applied); only an explicit Save applies it.
+    setForm((prev) => ({
+      ...prev,
+      id: result.id,
+      slug: result.slug,
+      status: intent === 'preview' ? selectedStatus : result.status,
+    }));
     setSavedStatus(result.status);
     return result;
   }
@@ -423,14 +433,27 @@ export function BlogEditor({
       if (locked) {
         if (!id) throw new Error('Save the post before previewing it.');
         toast('Preview shows the saved version.');
-      } else if (form.status === 'published' && savedStatus === 'published') {
-        // Never demote or silently update a live post for a preview.
+      } else if (savedStatus === 'published') {
+        // Never demote or silently update a live post for a preview,
+        // whatever status is currently selected in the editor.
         if (!id) throw new Error('Save the post before previewing it.');
         toast('Preview shows the saved published version. Unsaved edits are not included.');
       } else {
-        const result = await persist(form.status);
+        // Preview saves content only, under the already-saved status
+        // (Draft for a new post). Selecting Published/Scheduled and
+        // clicking Preview must never publish or schedule: the server
+        // enforces this too (intent "preview" in saveBlogPost), and
+        // the selected status stays selected for an explicit Save.
+        const status = previewSaveStatus(savedStatus);
+        if (!status) throw new Error('Restore the post from Trash before previewing it.');
+        const selectedStatus = form.status;
+        const result = await persist(status, 'preview');
         id = result.id;
-        toast.success('Saved. Opening preview.');
+        toast.success(
+          selectedStatus !== result.status
+            ? `Saved as ${BLOG_STATUS_LABELS[result.status]} for preview. ${BLOG_STATUS_LABELS[selectedStatus]} was not applied; use Save to change the status.`
+            : 'Saved. Opening preview.'
+        );
       }
       const url = await createBlogPreviewUrl(id);
       if (win) win.location.href = url;
@@ -1305,7 +1328,8 @@ export function BlogEditor({
             </button>
             <span className="text-xs text-slate-500">
               Current saved status:{' '}
-              {savedStatus ? BLOG_STATUS_LABELS[savedStatus] : 'not saved yet'}
+              {savedStatus ? BLOG_STATUS_LABELS[savedStatus] : 'not saved yet'}. Preview
+              never changes the status; only Save applies the selected status.
             </span>
           </div>
         </div>

@@ -164,14 +164,406 @@ export function isMissingBlogSchemaError(
  * 20261225000001_blog_admin_workflow.sql, whose trigger rejects anything
  * else even through direct PostgREST writes: an https:// URL with a
  * host, or a site-relative path with a single leading slash. Rejects
- * http:, javascript:, data:, protocol-relative //host, backslashes,
- * whitespace and control characters. Empty means "not set".
+ * http:, javascript:, data:, protocol-relative //host, credentials
+ * (user:pass@host), backslashes, whitespace and control characters.
+ * Empty means "not set". The same rule covers link hrefs and
+ * image/video/audio/file URLs inside the article body.
  */
 export function isValidBlogUrl(value: string): boolean {
   if (!value) return true;
   if (value.length > 1000) return false;
-  if (/[\s\u0000-\u001f\u007f\\]/.test(value)) return false;
-  return /^https:\/\/[^/]+(\/.*)?$/.test(value) || /^\/([^/].*)?$/.test(value);
+  // No whitespace, controls, backslashes or markup delimiters. The https
+  // authority below also rejects credentials (user:pass@host): the host
+  // part may not contain "@", so a stored link can never carry a secret
+  // or disguise its real destination.
+  if (/[\s\u0000-\u001f\u007f\\<>"]/.test(value)) return false;
+  return (
+    /^https:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?(?:[/?#].*)?$/.test(
+      value
+    ) || /^\/([^/].*)?$/.test(value)
+  );
+}
+
+/**
+ * Status a Preview save may write, or null when Preview must not save
+ * at all. Preview never changes workflow state: a new post saves as
+ * Draft, an existing post keeps its saved status, and a Published or
+ * Trashed post is previewed exactly as stored (saving would either
+ * silently change the live article or resurrect a trashed one). The
+ * status selected in the editor is deliberately ignored here; only
+ * the explicit Save action may apply it. The server action enforces
+ * the same rule for intent "preview", so a buggy or hostile client
+ * cannot publish by previewing.
+ */
+export function previewSaveStatus(saved: BlogStatus | null): BlogStatus | null {
+  if (saved === null) return 'draft';
+  if (saved === 'published' || saved === 'trash') return null;
+  return saved;
+}
+
+/* ------------------------------------------------------------------ */
+/* BlockNote document validation                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The editor uses BlockNote's default schema (useCreateBlockNote with
+ * no custom schema), so these are the only block types it can produce.
+ * Anything else in a stored document came from a direct write and is
+ * rejected rather than rendered. Mirrors the database backstop
+ * blog_blocks_are_valid() in the blog-admin migration, which checks
+ * the same types, props and URL fields for direct PostgREST writes.
+ */
+export const BLOG_BLOCK_TYPES = [
+  'paragraph',
+  'heading',
+  'quote',
+  'bulletListItem',
+  'numberedListItem',
+  'checkListItem',
+  'toggleListItem',
+  'codeBlock',
+  'table',
+  'image',
+  'video',
+  'audio',
+  'file',
+  'divider',
+] as const;
+
+const BLOG_BLOCK_COLORS = [
+  'default',
+  'gray',
+  'brown',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'blue',
+  'purple',
+  'pink',
+] as const;
+
+const BLOG_TEXT_ALIGNMENTS = ['left', 'center', 'right', 'justify'] as const;
+
+/** Allowed props per block type, from the BlockNote default schema. */
+const BLOG_BLOCK_PROPS: Record<string, readonly string[]> = {
+  paragraph: ['backgroundColor', 'textColor', 'textAlignment'],
+  heading: ['backgroundColor', 'textColor', 'textAlignment', 'level', 'isToggleable'],
+  quote: ['backgroundColor', 'textColor'],
+  bulletListItem: ['backgroundColor', 'textColor', 'textAlignment'],
+  numberedListItem: ['backgroundColor', 'textColor', 'textAlignment', 'start'],
+  checkListItem: ['backgroundColor', 'textColor', 'textAlignment', 'checked'],
+  toggleListItem: ['backgroundColor', 'textColor', 'textAlignment'],
+  codeBlock: ['language'],
+  table: ['textColor'],
+  image: ['textAlignment', 'backgroundColor', 'name', 'url', 'caption', 'previewWidth'],
+  video: ['textAlignment', 'backgroundColor', 'name', 'url', 'caption', 'previewWidth'],
+  audio: ['backgroundColor', 'name', 'url', 'caption'],
+  file: ['backgroundColor', 'name', 'url', 'caption'],
+  divider: [],
+};
+
+const BLOG_MEDIA_BLOCKS = ['image', 'video', 'audio', 'file'];
+const BLOG_STYLE_KEYS = [
+  'bold',
+  'italic',
+  'underline',
+  'strike',
+  'code',
+  'textColor',
+  'backgroundColor',
+] as const;
+
+export const MAX_BLOG_BLOCKS = 2_000;
+const MAX_BLOG_BLOCK_DEPTH = 10;
+const MAX_BLOG_INLINE_NODES = 20_000;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(record).every((key) => allowed.includes(key));
+}
+
+function isCleanShortString(value: unknown, max: number): boolean {
+  return (
+    typeof value === 'string' &&
+    value.length <= max &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)
+  );
+}
+
+function validateBlockProps(type: string, props: unknown): string | null {
+  if (props === undefined) return null;
+  if (!isPlainRecord(props)) return 'Article body contains a block with invalid properties.';
+  if (!hasOnlyKeys(props, BLOG_BLOCK_PROPS[type])) {
+    return `Article body contains a ${type} block with an unsupported property.`;
+  }
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'backgroundColor' || key === 'textColor') {
+      if (!(BLOG_BLOCK_COLORS as readonly unknown[]).includes(value)) {
+        return 'Article body contains a block with an unsupported colour.';
+      }
+    } else if (key === 'textAlignment') {
+      if (!(BLOG_TEXT_ALIGNMENTS as readonly unknown[]).includes(value)) {
+        return 'Article body contains a block with an unsupported text alignment.';
+      }
+    } else if (key === 'level') {
+      if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 6) {
+        return 'Article body contains a heading with an invalid level.';
+      }
+    } else if (key === 'isToggleable' || key === 'checked') {
+      if (typeof value !== 'boolean') {
+        return 'Article body contains a block with an invalid toggle value.';
+      }
+    } else if (key === 'start') {
+      if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 100_000) {
+        return 'Article body contains a numbered list with an invalid start value.';
+      }
+    } else if (key === 'previewWidth') {
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        value <= 0 ||
+        value > 10_000
+      ) {
+        return 'Article body contains a media block with an invalid preview width.';
+      }
+    } else if (key === 'language') {
+      if (typeof value !== 'string' || !/^[A-Za-z0-9+#.-]{0,50}$/.test(value)) {
+        return 'Article body contains a code block with an invalid language.';
+      }
+    } else if (key === 'url') {
+      // Empty is a media placeholder the editor itself creates; a set
+      // URL must be https or site-relative, with no credentials.
+      if (typeof value !== 'string' || !isValidBlogUrl(value)) {
+        return `Article body contains a ${type} block whose URL must be an https:// URL or a site-relative path starting with a single slash.`;
+      }
+    } else if (key === 'name' || key === 'caption') {
+      if (!isCleanShortString(value, 1_000)) {
+        return `Article body contains a ${type} block with an invalid name or caption.`;
+      }
+    }
+  }
+  return null;
+}
+
+function validateInlineStyles(styles: unknown): string | null {
+  if (styles === undefined) return null;
+  if (!isPlainRecord(styles) || !hasOnlyKeys(styles, BLOG_STYLE_KEYS)) {
+    return 'Article body contains text with unsupported styling.';
+  }
+  for (const [key, value] of Object.entries(styles)) {
+    if (key === 'textColor' || key === 'backgroundColor') {
+      if (!(BLOG_BLOCK_COLORS as readonly unknown[]).includes(value)) {
+        return 'Article body contains text with an unsupported colour.';
+      }
+    } else if (typeof value !== 'boolean') {
+      return 'Article body contains text with invalid styling.';
+    }
+  }
+  return null;
+}
+
+/**
+ * Validate an inline content array (text and link nodes). Links are
+ * the stored-URL risk inside article text, so href gets the same
+ * https/site-relative, no-credentials rule as every other blog link.
+ */
+function validateInlineContent(
+  content: unknown,
+  counter: { nodes: number },
+  insideLink: boolean
+): string | null {
+  if (typeof content === 'string') {
+    return content.length <= 100_000 ? null : 'Article body contains text that is too long.';
+  }
+  if (!Array.isArray(content)) return 'Article body contains invalid inline content.';
+  for (const raw of content) {
+    counter.nodes += 1;
+    if (counter.nodes > MAX_BLOG_INLINE_NODES) {
+      return 'Article body has too much inline content.';
+    }
+    if (!isPlainRecord(raw)) return 'Article body contains invalid inline content.';
+    if (raw.type === 'text') {
+      if (!hasOnlyKeys(raw, ['type', 'text', 'styles'])) {
+        return 'Article body contains a text node with unsupported fields.';
+      }
+      if (typeof raw.text !== 'string' || raw.text.length > 100_000) {
+        return 'Article body contains invalid text.';
+      }
+      const styleError = validateInlineStyles(raw.styles);
+      if (styleError) return styleError;
+    } else if (raw.type === 'link') {
+      if (insideLink) return 'Article body contains a link inside a link.';
+      if (!hasOnlyKeys(raw, ['type', 'href', 'content'])) {
+        return 'Article body contains a link with unsupported fields.';
+      }
+      if (typeof raw.href !== 'string' || !raw.href || !isValidBlogUrl(raw.href)) {
+        return 'Article body contains a link whose URL must be an https:// URL or a site-relative path starting with a single slash.';
+      }
+      const nested = validateInlineContent(raw.content, counter, true);
+      if (nested) return nested;
+    } else {
+      return 'Article body contains unsupported inline content.';
+    }
+  }
+  return null;
+}
+
+function validateTableContent(
+  content: unknown,
+  counter: { nodes: number }
+): string | null {
+  if (!isPlainRecord(content) || content.type !== 'tableContent') {
+    return 'Article body contains a table with invalid content.';
+  }
+  if (
+    !hasOnlyKeys(content, ['type', 'columnWidths', 'headerRows', 'headerCols', 'rows'])
+  ) {
+    return 'Article body contains a table with unsupported fields.';
+  }
+  if (content.columnWidths !== undefined) {
+    if (
+      !Array.isArray(content.columnWidths) ||
+      content.columnWidths.length > 50 ||
+      content.columnWidths.some(
+        (width) =>
+          width !== null &&
+          (typeof width !== 'number' || !Number.isFinite(width) || width < 0 || width > 10_000)
+      )
+    ) {
+      return 'Article body contains a table with invalid column widths.';
+    }
+  }
+  for (const key of ['headerRows', 'headerCols'] as const) {
+    const value = content[key];
+    if (
+      value !== undefined &&
+      (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 500)
+    ) {
+      return 'Article body contains a table with invalid header settings.';
+    }
+  }
+  if (!Array.isArray(content.rows) || content.rows.length > 500) {
+    return 'Article body contains a table with too many rows.';
+  }
+  for (const row of content.rows) {
+    if (!isPlainRecord(row) || !hasOnlyKeys(row, ['cells']) || !Array.isArray(row.cells)) {
+      return 'Article body contains a table with an invalid row.';
+    }
+    if (row.cells.length > 50) return 'Article body contains a table row with too many cells.';
+    for (const cell of row.cells) {
+      counter.nodes += 1;
+      if (counter.nodes > MAX_BLOG_INLINE_NODES) {
+        return 'Article body has too much table content.';
+      }
+      if (Array.isArray(cell) || typeof cell === 'string') {
+        const error = validateInlineContent(cell, counter, false);
+        if (error) return error;
+      } else if (isPlainRecord(cell) && cell.type === 'tableCell') {
+        if (!hasOnlyKeys(cell, ['type', 'props', 'content'])) {
+          return 'Article body contains a table cell with unsupported fields.';
+        }
+        if (cell.props !== undefined) {
+          if (
+            !isPlainRecord(cell.props) ||
+            !hasOnlyKeys(cell.props, [
+              'colspan',
+              'rowspan',
+              'backgroundColor',
+              'textColor',
+              'textAlignment',
+            ])
+          ) {
+            return 'Article body contains a table cell with unsupported properties.';
+          }
+          for (const [key, value] of Object.entries(cell.props)) {
+            if (key === 'colspan' || key === 'rowspan') {
+              if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 50) {
+                return 'Article body contains a table cell with an invalid span.';
+              }
+            } else if (key === 'textAlignment') {
+              if (!(BLOG_TEXT_ALIGNMENTS as readonly unknown[]).includes(value)) {
+                return 'Article body contains a table cell with an unsupported alignment.';
+              }
+            } else if (!(BLOG_BLOCK_COLORS as readonly unknown[]).includes(value)) {
+              return 'Article body contains a table cell with an unsupported colour.';
+            }
+          }
+        }
+        const error = validateInlineContent(cell.content, counter, false);
+        if (error) return error;
+      } else {
+        return 'Article body contains a table with an invalid cell.';
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Validate a whole BlockNote document before it is stored: allowed
+ * block types and props only, every link/media URL https or
+ * site-relative with no credentials, bounded depth, block count and
+ * inline nodes. Returns an error message, or null when valid. The
+ * caller also caps the serialized size at 1 MiB.
+ */
+export function validateBlogBlocks(blocks: unknown): string | null {
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    return 'Article body is empty.';
+  }
+  const counter = { blocks: 0, nodes: 0 };
+  const walk = (list: unknown[], depth: number): string | null => {
+    if (depth > MAX_BLOG_BLOCK_DEPTH) return 'Article body is nested too deeply.';
+    for (const raw of list) {
+      counter.blocks += 1;
+      if (counter.blocks > MAX_BLOG_BLOCKS) {
+        return `Article body has too many blocks (over ${MAX_BLOG_BLOCKS}).`;
+      }
+      if (!isPlainRecord(raw)) return 'Article body contains an invalid block.';
+      if (!hasOnlyKeys(raw, ['id', 'type', 'props', 'content', 'children'])) {
+        return 'Article body contains a block with unsupported fields.';
+      }
+      if (
+        raw.id !== undefined &&
+        (typeof raw.id !== 'string' || !raw.id || raw.id.length > 100 ||
+          /[\s\u0000-\u001f\u007f]/.test(raw.id))
+      ) {
+        return 'Article body contains a block with an invalid id.';
+      }
+      const type = raw.type;
+      if (
+        typeof type !== 'string' ||
+        !(BLOG_BLOCK_TYPES as readonly string[]).includes(type)
+      ) {
+        return `Article body contains an unsupported block type${typeof type === 'string' && type ? ` "${type.slice(0, 50)}"` : ''}. Remove it and save again.`;
+      }
+      const propsError = validateBlockProps(type, raw.props);
+      if (propsError) return propsError;
+      if (type === 'table') {
+        const tableError = validateTableContent(raw.content, counter);
+        if (tableError) return tableError;
+      } else if (BLOG_MEDIA_BLOCKS.includes(type) || type === 'divider') {
+        if (raw.content !== undefined && raw.content !== null) {
+          return `Article body contains a ${type} block with invalid content.`;
+        }
+      } else if (raw.content !== undefined) {
+        const inlineError = validateInlineContent(raw.content, counter, false);
+        if (inlineError) return inlineError;
+      }
+      if (raw.children !== undefined) {
+        if (!Array.isArray(raw.children)) {
+          return 'Article body contains a block with invalid children.';
+        }
+        const nested = walk(raw.children, depth + 1);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  };
+  return walk(blocks, 0);
 }
 
 export type BlogFaqItem = { question: string; answer: string };

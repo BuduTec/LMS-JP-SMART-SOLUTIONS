@@ -18,6 +18,8 @@ import {
   parseFaq,
   parseReferences,
   parseTags,
+  previewSaveStatus,
+  validateBlogBlocks,
   type BlogPostSnapshot,
   type BlogStatus,
 } from '@/lib/blog-admin';
@@ -41,7 +43,18 @@ import {
  * with a clear "apply the migration" error rather than demoting the post.
  */
 
-export type BlogPostInput = BlogPostSnapshot & { id?: string };
+export type BlogPostInput = BlogPostSnapshot & {
+  id?: string;
+  /**
+   * "preview" saves content for a preview link and must never change
+   * workflow state: the server ignores the requested status and
+   * publish date, keeps the saved status (Draft for a new post), and
+   * refuses to save over a Published or Trashed post. Only an explicit
+   * "save" (the default) may apply the selected status, so selecting
+   * Published and clicking Preview can never publish.
+   */
+  intent?: 'save' | 'preview';
+};
 
 export type SaveBlogPostResult = {
   id: string;
@@ -70,50 +83,21 @@ function cleanUrl(value: unknown, label: string): string {
 
 /** 1 MiB, matching the database cap on blog_posts.body and snapshots. */
 const MAX_BODY_BYTES = 1_048_576;
-const MAX_BLOCKS = 2_000;
 
 function byteLength(value: string): number {
   return new TextEncoder().encode(value).length;
 }
 
 /**
- * Validate the BlockNote document before it is stored: a non-empty array
- * of block objects, each with a string type, children (when present) in
- * the same shape, a bounded total count, and a serialized size within
- * the 1 MiB body cap. The database trigger enforces the byte cap on
- * `body` for direct writes; shape can only be checked here, because
- * legacy bodies are plain text.
+ * Validate the BlockNote document before it is stored: allowed block
+ * types and props, https/site-relative link and media URLs with no
+ * credentials, bounded depth/count (validateBlogBlocks in
+ * src/lib/blog-admin.ts), plus the serialized 1 MiB body cap. The
+ * database triggers enforce the same rules for direct PostgREST
+ * writes to blog_posts.body and version snapshots.
  */
 function validateBlocks(blocks: unknown): string | null {
-  if (!Array.isArray(blocks) || blocks.length === 0) {
-    return 'Article body is empty.';
-  }
-  let count = 0;
-  const walk = (list: unknown[], depth: number): string | null => {
-    if (depth > 10) return 'Article body is nested too deeply.';
-    for (const raw of list) {
-      count += 1;
-      if (count > MAX_BLOCKS) {
-        return `Article body has too many blocks (over ${MAX_BLOCKS}).`;
-      }
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        return 'Article body contains an invalid block.';
-      }
-      const block = raw as Record<string, unknown>;
-      if (typeof block.type !== 'string' || !block.type || block.type.length > 100) {
-        return 'Article body contains a block without a valid type.';
-      }
-      if (block.children !== undefined) {
-        if (!Array.isArray(block.children)) {
-          return 'Article body contains a block with invalid children.';
-        }
-        const nested = walk(block.children, depth + 1);
-        if (nested) return nested;
-      }
-    }
-    return null;
-  };
-  const shapeError = walk(blocks, 0);
+  const shapeError = validateBlogBlocks(blocks);
   if (shapeError) return shapeError;
   let serialized: string;
   try {
@@ -319,12 +303,17 @@ async function recordVersion(
     };
   }
   // Keep the latest 50 versions per post. Best effort: RLS lets the
-  // creator prune their own rows and a Publisher prune any.
+  // creator prune their own rows and a Publisher prune any. Order by
+  // the database identity sequence (insertion order), never by a
+  // client-supplied timestamp: created_at is forced to now() by a
+  // trigger and seq cannot be supplied at all, so a direct PostgREST
+  // insert dated year 9999 cannot poison the history and prune out
+  // legitimate versions. The database prune trigger is the backstop.
   const { data: stale } = await supabase
     .from('blog_post_versions')
     .select('id')
     .eq('post_id', postId)
-    .order('created_at', { ascending: false })
+    .order('seq', { ascending: false })
     .range(50, 500);
   if (stale && stale.length > 0) {
     await supabase
@@ -345,7 +334,8 @@ export async function saveBlogPost(input: BlogPostInput): Promise<SaveBlogPostRe
   const category = clean(input.category, 120) || 'General';
   const author = clean(input.author, 160) || 'JP Smart Solutions Ltd';
   const slug = slugify(clean(input.slug, 160) || title);
-  const status: BlogStatus = isBlogStatus(input.status) ? input.status : 'draft';
+  let status: BlogStatus = isBlogStatus(input.status) ? input.status : 'draft';
+  const intent = input.intent === 'preview' ? 'preview' : 'save';
 
   if (!title) throw new Error('Title is required.');
   if (!excerpt) throw new Error('Excerpt is required.');
@@ -369,6 +359,23 @@ export async function saveBlogPost(input: BlogPostInput): Promise<SaveBlogPostRe
       : 'draft'
     : null;
 
+  if (intent === 'preview') {
+    // Preview must never publish, schedule, archive, trash or
+    // unpublish: ignore the selected status entirely and keep the
+    // saved one (Draft for a new post). Published/Trashed posts are
+    // previewed as stored, so saving over them is refused here even
+    // if a client asks. Publishing stays an explicit Save action.
+    const previewStatus = previewSaveStatus(fromStatus);
+    if (previewStatus === null) {
+      throw new Error(
+        fromStatus === 'trash'
+          ? 'Restore the post from Trash before previewing it.'
+          : 'This post is Published. Preview shows the saved published version; unsaved edits are not saved or included.'
+      );
+    }
+    status = previewStatus;
+  }
+
   if (!canSaveBlogPost(capability, fromStatus, status)) {
     throw new Error(blogPermissionError(capability, fromStatus, status));
   }
@@ -390,14 +397,21 @@ export async function saveBlogPost(input: BlogPostInput): Promise<SaveBlogPostRe
   const existingPublishedAt =
     typeof existing?.published_at === 'string' ? existing.published_at : null;
   let publishedAt: string | null = existingPublishedAt;
-  const requestedAt = input.published_at ? new Date(input.published_at) : null;
+  // A preview save also keeps the stored publish date: changing the
+  // date field and clicking Preview must not reschedule the post.
+  const requestedAt =
+    intent === 'preview' || !input.published_at ? null : new Date(input.published_at);
   if (requestedAt && Number.isNaN(requestedAt.getTime())) {
     throw new Error('Publish date is not a valid date.');
   }
   if (status === 'scheduled') {
     const when = requestedAt ?? (existingPublishedAt ? new Date(existingPublishedAt) : null);
     if (!when || when.getTime() <= now) {
-      throw new Error('Scheduling needs a publish date in the future.');
+      throw new Error(
+        intent === 'preview'
+          ? 'This scheduled post is due. Publish it or reschedule it with Save before previewing edits; Preview does not change its status or date.'
+          : 'Scheduling needs a publish date in the future.'
+      );
     }
     publishedAt = when.toISOString();
   } else if (status === 'published') {
@@ -553,6 +567,7 @@ export async function saveBlogPost(input: BlogPostInput): Promise<SaveBlogPostRe
     slug,
     status,
     fromStatus,
+    intent,
     migrationPending,
   });
   revalidatePath('/admin/blog');
@@ -787,6 +802,25 @@ export async function saveBlogAutosave(
   if (blocksError) {
     return { ok: false, migrationPending: false, message: blocksError };
   }
+  // Snapshot URL fields get the same rule as a manual save, so an
+  // unsafe link typed in the editor is never stored in a version.
+  for (const [label, value] of [
+    ['Cover image', snapshot.cover_image],
+    ['CTA link', snapshot.cta_url],
+    ['Author avatar', snapshot.author_avatar_url],
+    ['Author link', snapshot.author_url],
+    ['Canonical URL', snapshot.canonical_url],
+    ['OG image', snapshot.og_image_url],
+  ] as const) {
+    const url = clean(value, 1000);
+    if (url && !isValidBlogUrl(url)) {
+      return {
+        ok: false,
+        migrationPending: false,
+        message: `${label} must be an https:// URL or a site-relative path starting with a single slash.`,
+      };
+    }
+  }
   const supabase = await createClient();
   const { post, migrationPending } = await fetchPost(supabase, clean(postId, 80));
   if (!post) return { ok: false, migrationPending, message: 'Post not found.' };
@@ -835,7 +869,9 @@ export async function listBlogVersions(
     .from('blog_post_versions')
     .select('id,source,title,status,created_at')
     .eq('post_id', clean(postId, 80))
-    .order('created_at', { ascending: false })
+    // Insertion order (database sequence), so same-transaction
+    // timestamps cannot reorder the history.
+    .order('seq', { ascending: false })
     .limit(50);
   if (error) {
     if (isMissingBlogSchemaError(error)) return { versions: [], migrationPending: true };
