@@ -151,8 +151,9 @@ export default async function AdminBlogPage({
         <div>
           <h1 className="text-2xl font-extrabold text-jpdark">Blog</h1>
           <p className="text-sm text-slate-500">
-            Posts publish to blog.jpsmartsolutions.com. New posts appear there within
-            5 minutes. You are signed in as{' '}
+            Posts publish to blog.jpsmartsolutions.com. Published, due posts are
+            readable by the public blog; how soon they show there depends on the
+            blog site itself. You are signed in as{' '}
             {capability === 'publisher'
               ? 'Publisher (super_admin): approve, schedule, publish, trash, export.'
               : 'Editor (admin): write, submit for review, archive. A Publisher approves and publishes.'}

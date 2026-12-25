@@ -26,7 +26,22 @@ Warning: the migration drops every existing policy on `blog_posts` and
 recreates them. That is deliberate. A leftover permissive "admin full
 access" policy would let an Editor publish through direct PostgREST
 calls, bypassing the permission matrix below. Public read is recreated
-as: `status = 'published'` and `published_at` null or due.
+as: `status = 'published'` and `published_at` null or due. Snapshot the
+current policies first (query in the migration header) if you want a
+record of what was replaced.
+
+The migration also runs a preflight and aborts, changing no rows, if
+existing data cannot satisfy the new rules: duplicate, null or
+malformed slugs; unknown or null statuses; non-array `faq` or
+`reference_links`; tags/FAQ/reference items outside the app caps; URL
+fields that are not `https://` or site-relative (`/path`, never
+`//host`); or a `body` over 1 MiB. It never silently demotes a status
+or wipes a field. Fix the listed rows by hand and re-run. A content
+validation trigger then enforces the same rules on every write,
+including direct PostgREST and service-role writes, so other writers
+(the blog project, jobs) must use lowercase hyphenated slugs and
+`https://` or site-relative URLs too. `http:`, `javascript:` and
+`data:` links are rejected in the app and in the database.
 
 ## Permissions: admin = Editor, super_admin = Publisher
 
@@ -55,8 +70,20 @@ Enforcement is three layers deep: server actions
 policies, and the `blog_posts_workflow_guard` trigger, because an RLS
 UPDATE policy cannot see the OLD row and therefore cannot police
 transitions. The trigger also stops an Editor changing `published_at`
-or `views_count`. Service-role and SQL-editor writes bypass the trigger
-(no JWT subject); those paths do their own authorisation.
+or `views_count`. Service-role and SQL-editor writes bypass the
+workflow guard (no JWT subject); those paths do their own
+authorisation. They do not bypass the content validation trigger
+(slug format, URL rule, tag/FAQ/reference caps, 1 MiB body cap).
+
+Scheduling dates are checked on every authenticated insert and update,
+not only on transitions: a scheduled post always needs a future
+`published_at`, and a published post always needs a `published_at` that
+is set and not in the future (1 minute of clock grace). Editing a
+scheduled post after its due time, before promotion ran, therefore
+fails until it is published or rescheduled. A legacy published row with
+`published_at` null stays publicly readable, but its next authenticated
+edit must set a date; the app does that automatically on save. View
+count increments are exempt from the date check.
 
 ## Workflow
 
@@ -81,10 +108,11 @@ the due time:
    only if the `pg_cron` extension is already installed. It never
    installs extensions. Check `cron.job` for `jp-blog-publish-due`.
 2. An external scheduler calling `GET` or `POST /api/blog-publish-due`
-   with `Authorization: Bearer <CRON_SECRET>` every few minutes. Set
-   `CRON_SECRET` in the environment (Vercel Cron sends that header
-   automatically when the variable exists). Without `CRON_SECRET` the
-   endpoint refuses everyone.
+   with `Authorization: Bearer <CRON_SECRET>` on whatever interval you
+   configure. Set `CRON_SECRET` in the environment (Vercel Cron sends
+   that header automatically when the variable exists). Without
+   `CRON_SECRET`, or with a wrong one, the endpoint returns the same
+   generic `401 Unauthorized`, so it does not reveal its configuration.
 3. Lazily, when any admin opens `/admin/blog`.
 
 A scheduled post never appears early: public RLS requires
@@ -94,15 +122,23 @@ stays hidden until one does, so set up path 1 or 2 for real scheduling.
 ## Autosave and versions
 
 - Local: form and article blocks are written to `localStorage`
-  (`jp-blog-autosave:<post id or new>`) about 1.5 seconds after each
-  change. On reopening, a local copy newer than the saved post is
-  offered for restore; it is never applied silently.
+  (`jp-blog-autosave:<user id>:<post id or new>`) about 1.5 seconds
+  after each change, so a second admin on the same browser never sees
+  the first admin's unpublished copy. Copies saved under the old
+  unscoped key are no longer read. On reopening, a local copy newer
+  than the saved post and at most 7 days old is offered for restore;
+  older copies are deleted. It is never applied silently.
 - Server: for a saved post, a snapshot is stored in
   `blog_post_versions` every 30 seconds while editing, plus one on
   every manual save. Autosave never updates the post row, so it cannot
-  change a live article. The latest 50 versions per post are kept.
-  Versions are immutable (no UPDATE policy) and can be restored into
-  the editor; saving then applies them.
+  change a live article. Each snapshot is capped at 1 MiB in the app
+  and in the database, inserts require Editor/Publisher with
+  `created_by` equal to the caller, and a database prune trigger keeps
+  only the latest 50 versions per post. Versions are immutable (no
+  UPDATE policy) and can be restored into the editor; saving then
+  applies them. A Publisher can read every version; an Editor can read
+  their own versions plus versions of Draft, In review and Archived
+  posts, not a Publisher's unpublished edits to a live post.
 - A brand-new post autosaves locally only until its first save, which
   keeps the editor open so server versions begin.
 
@@ -131,10 +167,19 @@ returns the extended fields so the blog can render previews faithfully.
 ## Slug redirects
 
 Changing a saved post's slug records `old_slug -> new_slug` in
-`blog_slug_redirects`, flattens chains that pointed at the old slug, and
-clears a redirect that starts at the new slug (Publisher-only in RLS;
-an Editor is warned if one remains). The table is publicly readable so
-the blog can answer an unknown slug with a 301:
+`blog_slug_redirects`, flattens this post's chains that pointed at the
+old slug, and clears a redirect that starts at the new slug. Creating
+or cloning a post also clears a redirect starting at its slug. If a
+stale redirect cannot be cleared, no rename redirect is recorded, to
+avoid a possible cycle, and the editor is warned. RLS only allows
+creating a redirect as yourself, to a target post that exists (matching
+`post_id` when given), and never from a slug a post currently owns;
+updating or deleting is limited to the creator or a Publisher. A
+database trigger also rejects any redirect that would close a cycle.
+
+Public read is limited to redirects whose target is published and due,
+so a redirect to a draft cannot leak its slug. The blog can answer an
+unknown slug with a 301 in that case:
 
 ```sql
 select new_slug from blog_slug_redirects where old_slug = $1;
@@ -168,3 +213,10 @@ post as a Draft with a unique `-copy` slug, no publish date, zero views
 and no canonical URL. Export is Publisher-only, honours the list
 filters, and offers CSV (metadata) or JSON (full rows including body,
 FAQ and references). Exports are audit-logged.
+
+Caps, exactly as coded: the list shows at most 500 matching posts (in
+the chosen sort order, no pagination), the status counts and category
+options are computed from at most 2000 rows, and an export contains at
+most 1000 matching posts, newest first. Beyond those counts the list,
+counts and export are incomplete rather than paged, so narrow the
+filters before relying on them.

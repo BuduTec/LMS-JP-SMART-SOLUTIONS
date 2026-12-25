@@ -40,5 +40,8 @@ export function slugify(value: string): string {
     .replace(/&/g, "and")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 120);
+    .slice(0, 120)
+    // Slicing can leave a trailing hyphen, which the database slug
+    // check (^[a-z0-9]+(-[a-z0-9]+)*$) rejects.
+    .replace(/-+$/g, "");
 }

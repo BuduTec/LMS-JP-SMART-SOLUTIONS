@@ -60,6 +60,9 @@ export function BlogPostRowActions({
           onClick={() =>
             run(async () => {
               const clone = await cloneBlogPost(id);
+              clone.warnings.forEach((warning) =>
+                toast(warning, { duration: 9000 })
+              );
               router.push(`/admin/blog/${clone.id}`);
               return `Cloned as draft /blog/${clone.slug}.`;
             })

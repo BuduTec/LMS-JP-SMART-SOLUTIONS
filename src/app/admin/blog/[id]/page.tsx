@@ -21,7 +21,7 @@ export default async function EditBlogPostPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const { profile } = await getCurrentAdmin();
+  const { user, profile } = await getCurrentAdmin();
   const supabase = await createClient();
 
   // Extended columns first; before the blog-admin migration they do not
@@ -57,6 +57,7 @@ export default async function EditBlogPostPage({
       </div>
       <BlogEditor
         role={profile?.role ?? ''}
+        userId={user?.id}
         migrationPending={migrationPending}
         viewsCount={
           migrationPending

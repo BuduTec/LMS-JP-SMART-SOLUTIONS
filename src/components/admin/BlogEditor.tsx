@@ -123,12 +123,15 @@ type LocalAutosave = {
 export function BlogEditor({
   initial,
   role,
+  userId,
   migrationPending = false,
   viewsCount = null,
   updatedAt = null,
 }: {
   initial: BlogPostForm;
   role: string;
+  /** Signed-in user id; scopes the local autosave key to this user. */
+  userId?: string;
   migrationPending?: boolean;
   viewsCount?: number | null;
   updatedAt?: string | null;
@@ -166,7 +169,10 @@ export function BlogEditor({
 
   const allowedTargets = allowedBlogTargets(capability, savedStatus);
   const locked = Boolean(initial.id) && allowedTargets.length === 0;
-  const localKey = `jp-blog-autosave:${initial.id ?? 'new'}`;
+  // User-scoped so a second admin on the same browser never sees or
+  // restores the first admin's unpublished local copy. Copies saved
+  // under the old unscoped key are simply not read any more.
+  const localKey = `jp-blog-autosave:${userId ?? 'unknown'}:${initial.id ?? 'new'}`;
 
   const snapshot = useCallback((): BlogPostSnapshot => {
     const current = formRef.current;
@@ -224,6 +230,8 @@ export function BlogEditor({
           form: formRef.current,
           blocks: editor.document,
         };
+        // Local copies expire after 7 days; see the restore check. The
+        // timestamp is inside the payload so expiry survives renames.
         window.localStorage.setItem(localKey, JSON.stringify(payload));
         setAutosaveNote(
           `Autosaved locally at ${new Date(payload.savedAt).toLocaleTimeString('en-GB')}.`
@@ -242,6 +250,11 @@ export function BlogEditor({
       if (!raw) return;
       const parsed = JSON.parse(raw) as LocalAutosave;
       if (!parsed?.savedAt || !parsed.form) return;
+      const ageMs = Date.now() - new Date(parsed.savedAt).getTime();
+      if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > 7 * 24 * 60 * 60 * 1000) {
+        window.localStorage.removeItem(localKey);
+        return;
+      }
       const newerThanSaved =
         !updatedAt || new Date(parsed.savedAt).getTime() > new Date(updatedAt).getTime();
       const hasContent = Boolean(parsed.form.title?.trim() || parsed.form.excerpt?.trim());
@@ -376,7 +389,7 @@ export function BlogEditor({
       const result = await persist(status);
       toast.success(
         status === 'published'
-          ? 'Published. It appears on the blog within 5 minutes.'
+          ? 'Published. The public blog can now read it; how soon it shows there depends on the blog site itself.'
           : status === 'scheduled'
             ? `Scheduled for ${publishLocal ? new Date(publishLocal).toLocaleString('en-GB') : 'the set date'}.`
             : `Saved as ${BLOG_STATUS_LABELS[status]}.`

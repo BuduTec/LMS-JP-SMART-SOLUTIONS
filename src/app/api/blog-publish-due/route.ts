@@ -35,12 +35,10 @@ function authorised(request: Request): boolean {
 }
 
 async function promote(request: Request) {
-  if (!process.env.CRON_SECRET) {
-    return NextResponse.json(
-      { error: 'CRON_SECRET is not configured on the server.' },
-      { status: 503 }
-    );
-  }
+  // Generic refusal whether the secret is missing or wrong, so the
+  // endpoint does not reveal its configuration to unauthenticated
+  // callers. authorised() already returns false when CRON_SECRET is
+  // unset, which keeps the endpoint fail-closed.
   if (!authorised(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

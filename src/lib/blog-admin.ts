@@ -158,6 +158,22 @@ export function isMissingBlogSchemaError(
   );
 }
 
+/**
+ * URL rule for every stored blog link (cover, CTA, author, canonical,
+ * OG, references). Mirrors blog_url_is_valid() in migration
+ * 20261225000001_blog_admin_workflow.sql, whose trigger rejects anything
+ * else even through direct PostgREST writes: an https:// URL with a
+ * host, or a site-relative path with a single leading slash. Rejects
+ * http:, javascript:, data:, protocol-relative //host, backslashes,
+ * whitespace and control characters. Empty means "not set".
+ */
+export function isValidBlogUrl(value: string): boolean {
+  if (!value) return true;
+  if (value.length > 1000) return false;
+  if (/[\s\u0000-\u001f\u007f\\]/.test(value)) return false;
+  return /^https:\/\/[^/]+(\/.*)?$/.test(value) || /^\/([^/].*)?$/.test(value);
+}
+
 export type BlogFaqItem = { question: string; answer: string };
 export type BlogReference = { label: string; url: string };
 
@@ -242,7 +258,7 @@ export function parseReferences(value: unknown): BlogReference[] {
         url: String(row.url ?? '').trim().slice(0, 1000),
       };
     })
-    .filter((item) => item.label && /^https?:\/\//i.test(item.url));
+    .filter((item) => item.label && item.url && isValidBlogUrl(item.url));
 }
 
 /* ------------------------------------------------------------------ */

@@ -7,7 +7,7 @@ import { isMissingBlogSchemaError } from '@/lib/blog-admin';
 export const dynamic = 'force-dynamic';
 
 export default async function NewBlogPostPage() {
-  const { profile } = await getCurrentAdmin();
+  const { user, profile } = await getCurrentAdmin();
   // Probe for the extended columns so the editor can warn before the
   // first save if the blog-admin migration is not applied yet.
   const supabase = await createClient();
@@ -24,6 +24,7 @@ export default async function NewBlogPostPage() {
       <BlogEditor
         initial={emptyBlogPostForm()}
         role={profile?.role ?? ''}
+        userId={user?.id}
         migrationPending={migrationPending}
       />
     </div>
