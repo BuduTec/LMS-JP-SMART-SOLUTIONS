@@ -63,6 +63,12 @@ export const AUDIT_EVENT_ACTIONS = [
   'blog_post_saved',
   'blog_post_deleted',
   'blog_preview_created',
+  'blog_post_transitioned',
+  'blog_post_cloned',
+  'blog_post_trashed',
+  'blog_post_restored',
+  'blog_post_exported',
+  'blog_posts_promoted',
 ] as const;
 
 /**
