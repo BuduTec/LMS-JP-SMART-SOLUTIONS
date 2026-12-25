@@ -12,15 +12,19 @@
 -- PREFLIGHT (section 2): this migration ABORTS, changing no rows, if
 -- existing data cannot satisfy the new rules: duplicate, null or
 -- malformed slugs; unknown or null statuses; non-array faq or
--- reference_links; malformed tags/faq/reference items; URL fields that
--- are not https:// or site-relative (/path, never //host, never with
--- credentials); a BlockNote body with unknown block types/props or
--- unsafe link/media URLs; or a body over 1 MiB. It never silently demotes a status or wipes a field.
+-- reference_links; malformed tags/faq/reference items; text fields
+-- over the app caps; URL fields that are not https:// with a public
+-- host or site-relative (/path, never //host, credentials, or
+-- private/localhost destinations); a BlockNote body outside the
+-- editor shape or with unsafe link/media URLs; a body over 1 MiB; or
+-- (section 6) a stored version snapshot outside the strict editor
+-- shape. It never silently demotes a status or wipes a field.
 -- Fix the listed rows by hand and re-run. After a successful run the
 -- content-validation trigger keeps new writes inside those rules, so a
 -- re-run passes the same preflight. Writers outside this app (the blog
--- project, service-role jobs) must also use https:// or site-relative
--- URLs and lowercase hyphenated slugs, or their writes will be rejected.
+-- project, service-role jobs) must also use https:// (public host) or
+-- site-relative URLs and lowercase hyphenated slugs, or their writes
+-- will be rejected.
 --
 -- Before applying, snapshot the current policies for reference, because
 -- section 5 drops and recreates every policy on blog_posts:
@@ -45,8 +49,21 @@
 -- publish through direct PostgREST calls. Public read is recreated as
 -- published-and-due only.
 --
+-- REDIRECTS: written only by the slug-rename trigger; authenticated
+-- clients have no write grant on blog_slug_redirects, so a redirect
+-- cannot be fabricated through direct PostgREST calls. Chains are
+-- flattened on rename and public read follows the whole chain to a
+-- published, due post.
+--
+-- VERSIONS: strict snapshot shape, server id/timestamp, rate-limited
+-- (1 per post per user per 10s, 240 per user per hour), retention
+-- latest 50 by insertion sequence plus latest 20 non-autosave.
+--
 -- SCHEDULING: status='scheduled' with a future published_at. Promotion to
--- published happens via publish_due_blog_posts(), called by (in order of
+-- published happens via publish_due_blog_posts(), which revalidates
+-- each due post at publish time and leaves a post that no longer
+-- validates scheduled (with a NOTICE) instead of publishing it or
+-- blocking the rest. It is called by (in order of
 -- preference) pg_cron if that extension is already installed (guarded
 -- below, never installed by this migration), an external scheduler
 -- hitting POST /api/blog-publish-due with CRON_SECRET, or lazily when an
@@ -124,243 +141,586 @@ alter table public.blog_posts
   add column if not exists updated_at timestamptz not null default now();
 
 -- URL rule shared by the preflight and the content-validation trigger:
--- null, an https:// URL with a host, or a site-relative path with a
--- single leading slash. Protocol-relative (//host), javascript:, data:,
--- http:, credential URLs (user:pass@host), backslashes, whitespace,
--- control characters and markup delimiters are rejected. The https
--- authority may not contain "@", so a stored link can never carry a
--- secret or disguise its real destination. Mirrors isValidBlogUrl() in
--- src/lib/blog-admin.ts.
-create or replace function public.blog_url_is_valid(p_url text)
+-- null, an https:// URL with a public host, or a site-relative path
+-- with a single leading slash. Protocol-relative (//host),
+-- javascript:, data:, http:, credential URLs (user:pass@host),
+-- backslashes, whitespace, control characters and markup delimiters
+-- are rejected, and so are private/reserved destinations: localhost,
+-- *.local / *.internal / *.intranet / *.home / *.lan / *.corp /
+-- *.onion, single-label intranet names, and private, loopback,
+-- link-local (169.254.169.254 metadata), CGNAT, benchmarking,
+-- documentation, multicast and reserved IP literals in dotted, short
+-- (127.1), integer (2130706433), hex (0x7f000001), octal-looking or
+-- IPv6 (including IPv4-mapped) form. A stored cover/OG/canonical/
+-- media/link URL therefore cannot point a reader, crawler or
+-- server-side fetcher at a private network. A public hostname that
+-- resolves privately (DNS rebinding) cannot be detected by a string
+-- rule; anything fetching these URLs server-side must resolve and
+-- pin-check. Mirrors isValidBlogUrl() in src/lib/blog-admin.ts.
+create or replace function public.blog_ipv4_is_public(p_parts integer[])
 returns boolean
 language sql
 immutable
 set search_path = public, pg_temp
 as $$
-  select p_url is null or (
-    length(p_url) between 1 and 1000
-    and p_url !~ '[[:space:][:cntrl:]<>"]'
-    and position('\' in p_url) = 0
-    and (
-      p_url ~ '^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?([/?#].*)?$'
-      or p_url ~ '^/([^/].*)?$'
-    )
-  )
+  select coalesce(array_length(p_parts, 1), 0) = 4
+     and p_parts[1] between 1 and 223
+     and p_parts[2] between 0 and 255
+     and p_parts[3] between 0 and 255
+     and p_parts[4] between 0 and 255
+     and p_parts[1] not in (10, 127)
+     and not (p_parts[1] = 100 and p_parts[2] between 64 and 127)
+     and not (p_parts[1] = 169 and p_parts[2] = 254)
+     and not (p_parts[1] = 172 and p_parts[2] between 16 and 31)
+     and not (p_parts[1] = 192 and p_parts[2] = 0 and p_parts[3] in (0, 2))
+     and not (p_parts[1] = 192 and p_parts[2] = 88 and p_parts[3] = 99)
+     and not (p_parts[1] = 192 and p_parts[2] = 168)
+     and not (p_parts[1] = 198 and p_parts[2] in (18, 19))
+     and not (p_parts[1] = 198 and p_parts[2] = 51 and p_parts[3] = 100)
+     and not (p_parts[1] = 203 and p_parts[2] = 0 and p_parts[3] = 113)
 $$;
 
-revoke all on function public.blog_url_is_valid(text) from public;
-grant execute on function public.blog_url_is_valid(text) to authenticated, service_role;
+create or replace function public.blog_host_is_public(p_host text)
+returns boolean
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  v_host text := regexp_replace(lower(coalesce(p_host, '')), '\.$', '');
+  v_inner text;
+  v_labels text[];
+  v_label text;
+  v_first integer;
+  v_mapped text[];
+begin
+  if v_host = '' or length(v_host) > 253 then
+    return false;
+  end if;
 
--- BlockNote document validation for direct writes. The app validator
--- (validateBlogBlocks in src/lib/blog-admin.ts) is stricter per block
--- type; this database backstop enforces the security-critical rules
--- for any writer, including direct PostgREST calls: only the default
--- BlockNote block/inline types, only known props/styles with sane
--- values, every url/href/src field https:// or site-relative with no
--- credentials (blog_url_is_valid above), bounded depth and node
--- count. Returns the JSON node count, or -1 when invalid.
-create or replace function public.blog_block_node_count(p_node jsonb, p_depth integer)
+  if left(v_host, 1) = '[' then
+    if right(v_host, 1) <> ']' then
+      return false;
+    end if;
+    v_inner := substring(v_host from 2 for length(v_host) - 2);
+    if v_inner !~ '^[0-9a-f:.]+$' or position(':' in v_inner) = 0 then
+      return false;
+    end if;
+    if v_inner in ('::', '::1') then
+      return false;
+    end if;
+    v_first := case
+      when left(v_inner, 2) = '::' then 0
+      else ('x' || lpad(split_part(v_inner, ':', 1), 4, '0'))::bit(16)::integer
+    end;
+    if (v_first & 65472) = 65152 then return false; end if; -- fe80::/10
+    if (v_first & 65024) = 64512 then return false; end if; -- fc00::/7
+    if (v_first & 65280) = 65280 then return false; end if; -- ff00::/8
+    if v_inner like '2001:db8:%' or v_inner = '2001:db8::' then
+      return false;
+    end if;
+    v_mapped := regexp_match(v_inner, '^(?:::ffff:|64:ff9b::)(\d+)\.(\d+)\.(\d+)\.(\d+)$');
+    if v_mapped is not null then
+      return public.blog_ipv4_is_public(
+        array[v_mapped[1]::integer, v_mapped[2]::integer,
+              v_mapped[3]::integer, v_mapped[4]::integer]);
+    end if;
+    v_mapped := regexp_match(v_inner, '^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$');
+    if v_mapped is not null then
+      v_first := ('x' || lpad(v_mapped[1], 4, '0'))::bit(16)::integer;
+      return public.blog_ipv4_is_public(array[
+        v_first >> 8, v_first & 255,
+        (('x' || lpad(v_mapped[2], 4, '0'))::bit(16)::integer) >> 8,
+        (('x' || lpad(v_mapped[2], 4, '0'))::bit(16)::integer) & 255]);
+    end if;
+    if v_inner like '::ffff:%' or v_inner like '64:ff9b:%' then
+      return false;
+    end if;
+    return true;
+  end if;
+
+  if position(':' in v_host) > 0 or position('@' in v_host) > 0
+     or position('_' in v_host) > 0 then
+    return false;
+  end if;
+  v_labels := string_to_array(v_host, '.');
+
+  -- Numeric forms are IP encodings browsers resolve; only a canonical
+  -- public dotted quad is accepted.
+  if not exists (
+    select 1 from unnest(v_labels) as label
+     where label !~ '^(0x[0-9a-f]+|[0-9]+)$'
+  ) then
+    if array_length(v_labels, 1) <> 4 then
+      return false;
+    end if;
+    foreach v_label in array v_labels loop
+      if left(v_label, 2) = '0x'
+         or (length(v_label) > 1 and left(v_label, 1) = '0') then
+        return false;
+      end if;
+    end loop;
+    return public.blog_ipv4_is_public(
+      array[v_labels[1]::integer, v_labels[2]::integer,
+            v_labels[3]::integer, v_labels[4]::integer]);
+  end if;
+
+  if array_length(v_labels, 1) < 2 then
+    return false; -- single-label intranet name
+  end if;
+  foreach v_label in array v_labels loop
+    if v_label !~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' then
+      return false;
+    end if;
+  end loop;
+  if v_labels[array_length(v_labels, 1)] ~ '^[0-9]+$' then
+    return false;
+  end if;
+  if v_labels[array_length(v_labels, 1)] in (
+    'localhost', 'local', 'internal', 'intranet', 'home', 'lan',
+    'corp', 'onion'
+  ) then
+    return false;
+  end if;
+  return true;
+end
+$$;
+
+create or replace function public.blog_url_is_valid(p_url text)
+returns boolean
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  v_match text[];
+begin
+  if p_url is null then
+    return true;
+  end if;
+  if length(p_url) not between 1 and 1000
+     or p_url ~ '[[:space:][:cntrl:]<>"]'
+     or position('\' in p_url) > 0 then
+    return false;
+  end if;
+  if p_url ~ '^/([^/].*)?$' then
+    return true;
+  end if;
+  v_match := regexp_match(
+    p_url,
+    '^https://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:([0-9]{1,5}))?([/?#].*)?$');
+  if v_match is null then
+    return false;
+  end if;
+  if v_match[3] is not null
+     and v_match[3]::integer not between 1 and 65535 then
+    return false;
+  end if;
+  return public.blog_host_is_public(v_match[1]);
+end
+$$;
+
+-- Clean short text: length cap, no control characters except tab and
+-- newlines (author bio is multiline). Mirrors isCleanShortString().
+create or replace function public.blog_text_is_clean(p_value text, p_max integer)
+returns boolean
+language sql
+immutable
+set search_path = public, pg_temp
+as $$
+  select p_value is not null
+     and length(p_value) <= p_max
+     and regexp_replace(p_value, E'[\t\n\r]', '', 'g') !~ '[[:cntrl:]]'
+$$;
+
+revoke all on function public.blog_ipv4_is_public(integer[]) from public;
+revoke all on function public.blog_host_is_public(text) from public;
+revoke all on function public.blog_url_is_valid(text) from public;
+revoke all on function public.blog_text_is_clean(text, integer) from public;
+grant execute on function public.blog_ipv4_is_public(integer[])
+  to anon, authenticated, service_role;
+grant execute on function public.blog_host_is_public(text)
+  to anon, authenticated, service_role;
+grant execute on function public.blog_url_is_valid(text)
+  to anon, authenticated, service_role;
+grant execute on function public.blog_text_is_clean(text, integer)
+  to anon, authenticated, service_role;
+
+-- BlockNote document validation for direct writes. This is a
+-- structural mirror of validateBlogBlocks() in src/lib/blog-admin.ts,
+-- not a generic JSON walk: only the default BlockNote block types,
+-- only the props each type may carry (with the same value rules),
+-- inline content only where the editor puts it (text/link nodes, no
+-- link inside a link), table content only in the table shape, media
+-- and divider blocks with no content, bounded depth (11 list levels),
+-- block count (2000) and inline/table node count (20000), and every
+-- link/media URL https:// with a public host or site-relative.
+-- Helpers return a node count, or -1 when invalid.
+create or replace function public.blog_block_props_are_valid(
+  p_type text, p_props jsonb)
+returns boolean
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  v_allowed text[];
+  v_key text;
+  v_value jsonb;
+begin
+  v_allowed := case p_type
+    when 'paragraph' then array['backgroundColor','textColor','textAlignment']
+    when 'heading' then array['backgroundColor','textColor','textAlignment','level','isToggleable']
+    when 'quote' then array['backgroundColor','textColor']
+    when 'bulletListItem' then array['backgroundColor','textColor','textAlignment']
+    when 'numberedListItem' then array['backgroundColor','textColor','textAlignment','start']
+    when 'checkListItem' then array['backgroundColor','textColor','textAlignment','checked']
+    when 'toggleListItem' then array['backgroundColor','textColor','textAlignment']
+    when 'codeBlock' then array['language']
+    when 'table' then array['textColor']
+    when 'image' then array['textAlignment','backgroundColor','name','url','caption','previewWidth']
+    when 'video' then array['textAlignment','backgroundColor','name','url','caption','previewWidth']
+    when 'audio' then array['backgroundColor','name','url','caption']
+    when 'file' then array['backgroundColor','name','url','caption']
+    when 'divider' then array[]::text[]
+    when 'tableCell' then array['colspan','rowspan','backgroundColor','textColor','textAlignment']
+    else null
+  end;
+  if v_allowed is null or jsonb_typeof(p_props) <> 'object' then
+    return false;
+  end if;
+  for v_key, v_value in select key, value from jsonb_each(p_props) loop
+    if not (v_key = any (v_allowed)) then
+      return false;
+    end if;
+    if v_key in ('backgroundColor', 'textColor') then
+      if coalesce(v_value #>> '{}', '') not in (
+        'default','gray','brown','red','orange','yellow','green',
+        'blue','purple','pink') then
+        return false;
+      end if;
+    elsif v_key = 'textAlignment' then
+      if coalesce(v_value #>> '{}', '') not in
+         ('left','center','right','justify') then
+        return false;
+      end if;
+    elsif v_key = 'level' then
+      if jsonb_typeof(v_value) <> 'number'
+         or (v_value #>> '{}')::numeric <> trunc((v_value #>> '{}')::numeric)
+         or (v_value #>> '{}')::numeric not between 1 and 6 then
+        return false;
+      end if;
+    elsif v_key in ('isToggleable', 'checked') then
+      if jsonb_typeof(v_value) <> 'boolean' then
+        return false;
+      end if;
+    elsif v_key = 'start' then
+      if jsonb_typeof(v_value) <> 'number'
+         or (v_value #>> '{}')::numeric <> trunc((v_value #>> '{}')::numeric)
+         or (v_value #>> '{}')::numeric not between 0 and 100000 then
+        return false;
+      end if;
+    elsif v_key in ('colspan', 'rowspan') then
+      if jsonb_typeof(v_value) <> 'number'
+         or (v_value #>> '{}')::numeric <> trunc((v_value #>> '{}')::numeric)
+         or (v_value #>> '{}')::numeric not between 1 and 50 then
+        return false;
+      end if;
+    elsif v_key = 'previewWidth' then
+      if jsonb_typeof(v_value) <> 'number'
+         or (v_value #>> '{}')::numeric <= 0
+         or (v_value #>> '{}')::numeric > 10000 then
+        return false;
+      end if;
+    elsif v_key = 'language' then
+      if jsonb_typeof(v_value) <> 'string'
+         or (v_value #>> '{}') !~ '^[A-Za-z0-9+#.-]{0,50}$' then
+        return false;
+      end if;
+    elsif v_key = 'url' then
+      -- Empty is a media placeholder the editor itself creates.
+      if jsonb_typeof(v_value) <> 'string'
+         or not public.blog_url_is_valid(nullif(v_value #>> '{}', '')) then
+        return false;
+      end if;
+    elsif v_key in ('name', 'caption') then
+      if jsonb_typeof(v_value) <> 'string'
+         or not public.blog_text_is_clean(v_value #>> '{}', 1000) then
+        return false;
+      end if;
+    end if;
+  end loop;
+  return true;
+end
+$$;
+
+create or replace function public.blog_inline_node_count(
+  p_content jsonb, p_inside_link boolean)
 returns integer
 language plpgsql
 immutable
 set search_path = public, pg_temp
 as $$
 declare
-  v_total integer := 1;
+  v_total integer := 0;
   v_child integer;
+  v_node jsonb;
   v_key text;
   v_value jsonb;
-  v_type text;
 begin
-  if p_depth > 40 then
-    return -1;
-  end if;
-
-  if jsonb_typeof(p_node) = 'array' then
-    if jsonb_array_length(p_node) > 2000 then
+  if jsonb_typeof(p_content) = 'string' then
+    if length(p_content #>> '{}') > 100000 then
       return -1;
     end if;
-    v_total := 0;
-    for v_value in select value from jsonb_array_elements(p_node) loop
-      v_child := public.blog_block_node_count(v_value, p_depth + 1);
+    return 0;
+  end if;
+  if jsonb_typeof(p_content) <> 'array' then
+    return -1;
+  end if;
+  for v_node in select value from jsonb_array_elements(p_content) loop
+    v_total := v_total + 1;
+    if v_total > 20000 or jsonb_typeof(v_node) <> 'object' then
+      return -1;
+    end if;
+    if v_node ->> 'type' = 'text' then
+      if exists (select 1 from jsonb_object_keys(v_node) as k
+                  where k not in ('type','text','styles')) then
+        return -1;
+      end if;
+      if jsonb_typeof(v_node -> 'text') is distinct from 'string'
+         or length(v_node ->> 'text') > 100000 then
+        return -1;
+      end if;
+      if v_node ? 'styles' then
+        if jsonb_typeof(v_node -> 'styles') <> 'object' then
+          return -1;
+        end if;
+        for v_key, v_value in
+          select key, value from jsonb_each(v_node -> 'styles')
+        loop
+          if v_key in ('textColor', 'backgroundColor') then
+            if coalesce(v_value #>> '{}', '') not in (
+              'default','gray','brown','red','orange','yellow','green',
+              'blue','purple','pink') then
+              return -1;
+            end if;
+          elsif v_key in ('bold','italic','underline','strike','code') then
+            if jsonb_typeof(v_value) <> 'boolean' then
+              return -1;
+            end if;
+          else
+            return -1;
+          end if;
+        end loop;
+      end if;
+    elsif v_node ->> 'type' = 'link' then
+      if p_inside_link then
+        return -1;
+      end if;
+      if exists (select 1 from jsonb_object_keys(v_node) as k
+                  where k not in ('type','href','content')) then
+        return -1;
+      end if;
+      if jsonb_typeof(v_node -> 'href') is distinct from 'string'
+         or coalesce(v_node ->> 'href', '') = ''
+         or not public.blog_url_is_valid(v_node ->> 'href') then
+        return -1;
+      end if;
+      if not (v_node ? 'content') then
+        return -1;
+      end if;
+      v_child := public.blog_inline_node_count(v_node -> 'content', true);
       if v_child < 0 then
         return -1;
       end if;
       v_total := v_total + v_child;
-      if v_total > 100000 then
-        return -1;
-      end if;
-    end loop;
-    return v_total;
-  end if;
-
-  if jsonb_typeof(p_node) = 'string' then
-    if length(p_node #>> '{}') > 100000 then
+    else
       return -1;
     end if;
-    return 1;
-  end if;
-
-  if jsonb_typeof(p_node) <> 'object' then
-    return 1;
-  end if;
-
-  if p_node ? 'type' then
-    if jsonb_typeof(p_node -> 'type') <> 'string' then
-      return -1;
-    end if;
-    v_type := p_node ->> 'type';
-    if v_type not in (
-      'paragraph', 'heading', 'quote', 'bulletListItem',
-      'numberedListItem', 'checkListItem', 'toggleListItem',
-      'codeBlock', 'table', 'image', 'video', 'audio', 'file',
-      'divider', 'text', 'link', 'tableContent', 'tableCell'
-    ) then
-      return -1;
-    end if;
-    if v_type in (
-      'paragraph', 'heading', 'quote', 'bulletListItem',
-      'numberedListItem', 'checkListItem', 'toggleListItem',
-      'codeBlock', 'table', 'image', 'video', 'audio', 'file', 'divider'
-    ) and exists (
-      select 1 from jsonb_object_keys(p_node) as k
-       where k not in ('id', 'type', 'props', 'content', 'children')
-    ) then
-      return -1;
-    end if;
-    if v_type = 'text' and exists (
-      select 1 from jsonb_object_keys(p_node) as k
-       where k not in ('type', 'text', 'styles')
-    ) then
-      return -1;
-    end if;
-    if v_type = 'link' and (
-      exists (
-        select 1 from jsonb_object_keys(p_node) as k
-         where k not in ('type', 'href', 'content')
-      )
-      or coalesce(p_node ->> 'href', '') = ''
-    ) then
-      return -1;
-    end if;
-    if v_type = 'tableContent' and exists (
-      select 1 from jsonb_object_keys(p_node) as k
-       where k not in ('type', 'columnWidths', 'headerRows', 'headerCols', 'rows')
-    ) then
-      return -1;
-    end if;
-    if v_type = 'tableCell' and exists (
-      select 1 from jsonb_object_keys(p_node) as k
-       where k not in ('type', 'props', 'content')
-    ) then
-      return -1;
-    end if;
-  end if;
-
-  for v_key, v_value in select key, value from jsonb_each(p_node) loop
-    if v_key in ('url', 'href', 'src') then
-      -- Empty url is a media placeholder the editor itself creates;
-      -- href/src must be set. All must pass the blog URL rule, which
-      -- rejects javascript:, data:, http:, //host, backslashes,
-      -- whitespace/controls and credential URLs.
-      if jsonb_typeof(v_value) <> 'string'
-         or not public.blog_url_is_valid(nullif(v_value #>> '{}', ''))
-         or (v_key in ('href', 'src') and coalesce(v_value #>> '{}', '') = '') then
-        return -1;
-      end if;
-    elsif v_key = 'children' then
-      if jsonb_typeof(v_value) <> 'array' then
-        return -1;
-      end if;
-    elsif v_key = 'props' then
-      if jsonb_typeof(v_value) <> 'object' then
-        return -1;
-      end if;
-      if exists (
-        select 1 from jsonb_object_keys(v_value) as k
-         where k not in (
-           'backgroundColor', 'textColor', 'textAlignment', 'level',
-           'isToggleable', 'checked', 'start', 'previewWidth',
-           'language', 'name', 'url', 'caption', 'colspan', 'rowspan'
-         )
-      ) then
-        return -1;
-      end if;
-      -- Prop values are scalars with known ranges/enums, never nested
-      -- objects, arrays or markup-bearing strings.
-      if exists (
-        select 1 from jsonb_each(v_value) as prop
-         where jsonb_typeof(prop.value) not in ('string', 'number', 'boolean')
-            or (prop.key in ('backgroundColor', 'textColor')
-                and coalesce(prop.value #>> '{}', '') not in (
-                  'default', 'gray', 'brown', 'red', 'orange', 'yellow',
-                  'green', 'blue', 'purple', 'pink'))
-            or (prop.key = 'textAlignment'
-                and coalesce(prop.value #>> '{}', '') not in (
-                  'left', 'center', 'right', 'justify'))
-            or (prop.key = 'level'
-                and (case when jsonb_typeof(prop.value) = 'number'
-                          then (prop.value #>> '{}')::numeric
-                          else -1 end) not between 1 and 6)
-            or (prop.key = 'level'
-                and jsonb_typeof(prop.value) = 'number'
-                and (prop.value #>> '{}')::numeric
-                    <> trunc((prop.value #>> '{}')::numeric))
-            or (prop.key in ('isToggleable', 'checked')
-                and jsonb_typeof(prop.value) <> 'boolean')
-            or (prop.key = 'previewWidth'
-                and ((case when jsonb_typeof(prop.value) = 'number'
-                           then (prop.value #>> '{}')::numeric
-                           else -1 end) <= 0
-                     or (case when jsonb_typeof(prop.value) = 'number'
-                              then (prop.value #>> '{}')::numeric
-                              else -1 end) > 10000))
-            or (prop.key in ('start', 'colspan', 'rowspan')
-                and (case when jsonb_typeof(prop.value) = 'number'
-                          then (prop.value #>> '{}')::numeric
-                          else -1 end) not between 0 and 100000)
-            or (prop.key in ('start', 'colspan', 'rowspan')
-                and jsonb_typeof(prop.value) = 'number'
-                and (prop.value #>> '{}')::numeric
-                    <> trunc((prop.value #>> '{}')::numeric))
-            or (prop.key = 'language'
-                and coalesce(prop.value #>> '{}', '') !~ '^[A-Za-z0-9+#.-]{0,50}$')
-            or (prop.key in ('name', 'caption')
-                and (jsonb_typeof(prop.value) <> 'string'
-                     or length(prop.value #>> '{}') > 1000))
-      ) then
-        return -1;
-      end if;
-    elsif v_key = 'styles' then
-      if jsonb_typeof(v_value) <> 'object' then
-        return -1;
-      end if;
-      if exists (
-        select 1 from jsonb_each(v_value) as style
-         where style.key not in (
-                 'bold', 'italic', 'underline', 'strike', 'code',
-                 'textColor', 'backgroundColor')
-            or (style.key in ('textColor', 'backgroundColor')
-                and coalesce(style.value #>> '{}', '') not in (
-                  'default', 'gray', 'brown', 'red', 'orange', 'yellow',
-                  'green', 'blue', 'purple', 'pink'))
-            or (style.key not in ('textColor', 'backgroundColor')
-                and jsonb_typeof(style.value) <> 'boolean')
-      ) then
-        return -1;
-      end if;
-    end if;
-
-    v_child := public.blog_block_node_count(v_value, p_depth + 1);
-    if v_child < 0 then
-      return -1;
-    end if;
-    v_total := v_total + v_child;
-    if v_total > 100000 then
+    if v_total > 20000 then
       return -1;
     end if;
   end loop;
   return v_total;
+end
+$$;
+
+create or replace function public.blog_table_node_count(p_content jsonb)
+returns integer
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  v_total integer := 0;
+  v_child integer;
+  v_row jsonb;
+  v_cell jsonb;
+  v_width jsonb;
+begin
+  if jsonb_typeof(p_content) <> 'object'
+     or p_content ->> 'type' is distinct from 'tableContent'
+     or exists (select 1 from jsonb_object_keys(p_content) as k
+                 where k not in ('type','columnWidths','headerRows',
+                                 'headerCols','rows')) then
+    return -1;
+  end if;
+  if p_content ? 'columnWidths' then
+    if jsonb_typeof(p_content -> 'columnWidths') <> 'array'
+       or jsonb_array_length(p_content -> 'columnWidths') > 50 then
+      return -1;
+    end if;
+    for v_width in
+      select value from jsonb_array_elements(p_content -> 'columnWidths')
+    loop
+      if jsonb_typeof(v_width) not in ('null', 'number')
+         or (jsonb_typeof(v_width) = 'number'
+             and ((v_width #>> '{}')::numeric < 0
+                  or (v_width #>> '{}')::numeric > 10000)) then
+        return -1;
+      end if;
+    end loop;
+  end if;
+  if (p_content ? 'headerRows'
+      and (jsonb_typeof(p_content -> 'headerRows') <> 'number'
+           or (p_content ->> 'headerRows')::numeric
+              <> trunc((p_content ->> 'headerRows')::numeric)
+           or (p_content ->> 'headerRows')::numeric not between 0 and 500))
+     or (p_content ? 'headerCols'
+      and (jsonb_typeof(p_content -> 'headerCols') <> 'number'
+           or (p_content ->> 'headerCols')::numeric
+              <> trunc((p_content ->> 'headerCols')::numeric)
+           or (p_content ->> 'headerCols')::numeric not between 0 and 500)) then
+    return -1;
+  end if;
+  if jsonb_typeof(p_content -> 'rows') is distinct from 'array'
+     or jsonb_array_length(p_content -> 'rows') > 500 then
+    return -1;
+  end if;
+  for v_row in select value from jsonb_array_elements(p_content -> 'rows') loop
+    if jsonb_typeof(v_row) <> 'object'
+       or exists (select 1 from jsonb_object_keys(v_row) as k
+                   where k <> 'cells')
+       or jsonb_typeof(v_row -> 'cells') is distinct from 'array'
+       or jsonb_array_length(v_row -> 'cells') > 50 then
+      return -1;
+    end if;
+    for v_cell in select value from jsonb_array_elements(v_row -> 'cells') loop
+      v_total := v_total + 1;
+      if v_total > 20000 then
+        return -1;
+      end if;
+      if jsonb_typeof(v_cell) in ('array', 'string') then
+        v_child := public.blog_inline_node_count(v_cell, false);
+      elsif jsonb_typeof(v_cell) = 'object'
+            and v_cell ->> 'type' = 'tableCell' then
+        if exists (select 1 from jsonb_object_keys(v_cell) as k
+                    where k not in ('type','props','content'))
+           or (v_cell ? 'props'
+               and not public.blog_block_props_are_valid(
+                     'tableCell', v_cell -> 'props'))
+           or not (v_cell ? 'content') then
+          return -1;
+        end if;
+        v_child := public.blog_inline_node_count(v_cell -> 'content', false);
+      else
+        return -1;
+      end if;
+      if v_child < 0 then
+        return -1;
+      end if;
+      v_total := v_total + v_child;
+      if v_total > 20000 then
+        return -1;
+      end if;
+    end loop;
+  end loop;
+  return v_total;
+end
+$$;
+
+-- Returns {"blocks": n, "nodes": n}, or null when invalid.
+create or replace function public.blog_block_list_stats(
+  p_blocks jsonb, p_depth integer)
+returns jsonb
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  v_blocks integer := 0;
+  v_nodes integer := 0;
+  v_child integer;
+  v_sub jsonb;
+  v_block jsonb;
+  v_type text;
+begin
+  if p_depth > 10 or jsonb_typeof(p_blocks) <> 'array' then
+    return null;
+  end if;
+  for v_block in select value from jsonb_array_elements(p_blocks) loop
+    v_blocks := v_blocks + 1;
+    if v_blocks > 2000 or jsonb_typeof(v_block) <> 'object' then
+      return null;
+    end if;
+    if exists (select 1 from jsonb_object_keys(v_block) as k
+                where k not in ('id','type','props','content','children')) then
+      return null;
+    end if;
+    if v_block ? 'id'
+       and (jsonb_typeof(v_block -> 'id') is distinct from 'string'
+            or length(v_block ->> 'id') not between 1 and 100
+            or (v_block ->> 'id') ~ '[[:space:][:cntrl:]]') then
+      return null;
+    end if;
+    v_type := v_block ->> 'type';
+    if v_type is null or v_type not in (
+      'paragraph','heading','quote','bulletListItem','numberedListItem',
+      'checkListItem','toggleListItem','codeBlock','table','image',
+      'video','audio','file','divider') then
+      return null;
+    end if;
+    if v_block ? 'props'
+       and not public.blog_block_props_are_valid(v_type, v_block -> 'props') then
+      return null;
+    end if;
+    if v_type = 'table' then
+      v_child := public.blog_table_node_count(v_block -> 'content');
+      if v_child < 0 then
+        return null;
+      end if;
+      v_nodes := v_nodes + v_child;
+    elsif v_type in ('image','video','audio','file','divider') then
+      if v_block ? 'content'
+         and jsonb_typeof(v_block -> 'content') <> 'null' then
+        return null;
+      end if;
+    elsif v_block ? 'content' then
+      v_child := public.blog_inline_node_count(v_block -> 'content', false);
+      if v_child < 0 then
+        return null;
+      end if;
+      v_nodes := v_nodes + v_child;
+    end if;
+    if v_nodes > 20000 then
+      return null;
+    end if;
+    if v_block ? 'children' then
+      if jsonb_typeof(v_block -> 'children') <> 'array' then
+        return null;
+      end if;
+      v_sub := public.blog_block_list_stats(v_block -> 'children', p_depth + 1);
+      if v_sub is null then
+        return null;
+      end if;
+      v_blocks := v_blocks + (v_sub ->> 'blocks')::integer;
+      v_nodes := v_nodes + (v_sub ->> 'nodes')::integer;
+      if v_blocks > 2000 or v_nodes > 20000 then
+        return null;
+      end if;
+    end if;
+  end loop;
+  return jsonb_build_object('blocks', v_blocks, 'nodes', v_nodes);
 end
 $$;
 
@@ -370,10 +730,15 @@ language sql
 immutable
 set search_path = public, pg_temp
 as $$
-  select jsonb_typeof(p_blocks) = 'array'
-     and jsonb_array_length(p_blocks) between 1 and 2000
-     and public.blog_block_node_count(p_blocks, 0) >= 0
+  select coalesce(
+    jsonb_typeof(p_blocks) = 'array'
+    and jsonb_array_length(p_blocks) between 1 and 2000
+    and public.blog_block_list_stats(p_blocks, 0) is not null, false)
 $$;
+
+-- The previous generic walker, if an earlier draft created it, is
+-- superseded by the structural validator above.
+drop function if exists public.blog_block_node_count(jsonb, integer);
 
 -- Stored body check: legacy plain-text bodies (no prefix) are left
 -- alone, exactly as the blog renders them. A blocknote:v1 body must
@@ -403,15 +768,24 @@ begin
 end
 $$;
 
-revoke all on function public.blog_block_node_count(jsonb, integer) from public;
+revoke all on function public.blog_block_props_are_valid(text, jsonb) from public;
+revoke all on function public.blog_inline_node_count(jsonb, boolean) from public;
+revoke all on function public.blog_table_node_count(jsonb) from public;
+revoke all on function public.blog_block_list_stats(jsonb, integer) from public;
 revoke all on function public.blog_blocks_are_valid(jsonb) from public;
 revoke all on function public.blog_body_blocks_are_valid(text) from public;
-grant execute on function public.blog_block_node_count(jsonb, integer)
-  to authenticated, service_role;
+grant execute on function public.blog_block_props_are_valid(text, jsonb)
+  to anon, authenticated, service_role;
+grant execute on function public.blog_inline_node_count(jsonb, boolean)
+  to anon, authenticated, service_role;
+grant execute on function public.blog_table_node_count(jsonb)
+  to anon, authenticated, service_role;
+grant execute on function public.blog_block_list_stats(jsonb, integer)
+  to anon, authenticated, service_role;
 grant execute on function public.blog_blocks_are_valid(jsonb)
-  to authenticated, service_role;
+  to anon, authenticated, service_role;
 grant execute on function public.blog_body_blocks_are_valid(text)
-  to authenticated, service_role;
+  to anon, authenticated, service_role;
 
 -- Preflight: abort on legacy data the new rules cannot accept, instead
 -- of demoting statuses, wiping non-array fields or skipping the unique
@@ -481,6 +855,8 @@ begin
             or pg_column_size(p.faq) > 131072
             or exists (select 1 from jsonb_array_elements(p.faq) item
                         where jsonb_typeof(item) <> 'object'
+                           or (select count(*) from jsonb_object_keys(item)) <> 2
+                           or not (item ? 'question' and item ? 'answer')
                            or jsonb_typeof(item -> 'question') is distinct from 'string'
                            or jsonb_typeof(item -> 'answer') is distinct from 'string'
                            or length(btrim(item ->> 'question')) not between 1 and 300
@@ -490,6 +866,8 @@ begin
             or pg_column_size(p.reference_links) > 131072
             or exists (select 1 from jsonb_array_elements(p.reference_links) item
                         where jsonb_typeof(item) <> 'object'
+                           or (select count(*) from jsonb_object_keys(item)) <> 2
+                           or not (item ? 'label' and item ? 'url')
                            or jsonb_typeof(item -> 'label') is distinct from 'string'
                            or jsonb_typeof(item -> 'url') is distinct from 'string'
                            or length(btrim(item ->> 'label')) not between 1 and 300
@@ -509,7 +887,30 @@ begin
       or not public.blog_url_is_valid(case when btrim(p.og_image_url) = '' then null else p.og_image_url end);
   if v_count > 0 then
     v_problems := v_problems || format(
-      '%s row(s) with a cover/CTA/avatar/author/canonical/OG URL that is not https:// or site-relative (/path). Fix by hand; http:, javascript:, data: and //host are rejected.',
+      '%s row(s) with a cover/CTA/avatar/author/canonical/OG URL that is not https:// with a public host or site-relative (/path). Fix by hand; http:, javascript:, data:, //host, credentials and private/localhost destinations are rejected.',
+      v_count);
+  end if;
+
+  select count(*) into v_count from public.blog_posts p
+   where not public.blog_text_is_clean(coalesce(p.title, ''), 300)
+      or not public.blog_text_is_clean(coalesce(p.excerpt, ''), 600)
+      or not public.blog_text_is_clean(coalesce(p.category, ''), 120)
+      or not public.blog_text_is_clean(coalesce(p.author, ''), 160)
+      or not public.blog_text_is_clean(coalesce(p.cover_alt, ''), 300)
+      or not public.blog_text_is_clean(coalesce(p.seo_title, ''), 300)
+      or not public.blog_text_is_clean(coalesce(p.seo_description, ''), 600)
+      or not public.blog_text_is_clean(coalesce(p.series, ''), 160)
+      or not public.blog_text_is_clean(coalesce(p.cta_label, ''), 120)
+      or not public.blog_text_is_clean(coalesce(p.author_title, ''), 160)
+      or not public.blog_text_is_clean(coalesce(p.author_bio, ''), 1000)
+      or not public.blog_text_is_clean(coalesce(p.focus_keyword, ''), 120)
+      or not public.blog_text_is_clean(coalesce(p.og_title, ''), 300)
+      or not public.blog_text_is_clean(coalesce(p.og_description, ''), 600)
+      or (p.series_order is not null
+          and p.series_order not between 0 and 100000);
+  if v_count > 0 then
+    v_problems := v_problems || format(
+      '%s row(s) with a text field over the app cap (title 300, excerpt/seo_description/og_description 600, category/cta_label/focus_keyword 120, author/series/author_title 160, cover_alt/seo_title/og_title 300, author_bio 1000, series_order 0-100000) or containing control characters. Fix by hand.',
       v_count);
   end if;
 
@@ -524,7 +925,7 @@ begin
    where not public.blog_body_blocks_are_valid(body);
   if v_count > 0 then
     v_problems := v_problems || format(
-      '%s row(s) with a BlockNote body that has unknown block types/props or a link/media URL that is not https:// or site-relative (never //host, javascript:, data:, http: or credential URLs). Fix the article body by hand; this migration does not rewrite content.',
+      '%s row(s) with a BlockNote body outside the editor shape (unknown block types/props, malformed inline/table content, excess depth/count) or a link/media URL that is not https:// with a public host or site-relative (never //host, javascript:, data:, http:, credential or private/localhost URLs). Fix the article body by hand; this migration does not rewrite content.',
       v_count);
   end if;
 
@@ -539,6 +940,7 @@ $$;
 -- Safe normalisations only: nulls to defaults and blank URL strings to
 -- null. No status, slug or content value is rewritten here; anything
 -- ambiguous aborted above.
+update public.blog_posts set title = '' where title is null;
 update public.blog_posts set tags = '{}' where tags is null;
 update public.blog_posts set faq = '[]'::jsonb where faq is null;
 update public.blog_posts set reference_links = '[]'::jsonb where reference_links is null;
@@ -561,6 +963,19 @@ alter table public.blog_posts
   alter column noindex set default false,
   alter column views_count set default 0,
   alter column updated_at set default now();
+
+-- Nulls were normalised above; pin the columns the app and triggers
+-- treat as always present so a direct write cannot null them out.
+alter table public.blog_posts
+  alter column title set not null,
+  alter column status set not null,
+  alter column tags set not null,
+  alter column faq set not null,
+  alter column reference_links set not null,
+  alter column noindex set not null,
+  alter column views_count set not null,
+  alter column created_at set not null,
+  alter column updated_at set not null;
 
 -- Replace any pre-existing status check (e.g. draft/published only from
 -- the blog project) with the workflow check. Constraint names from the
@@ -608,7 +1023,7 @@ begin
   ) then
     alter table public.blog_posts
       add constraint blog_posts_series_order_check
-      check (series_order is null or series_order >= 0);
+      check (series_order is null or series_order between 0 and 100000);
   end if;
 
   if not exists (
@@ -752,13 +1167,33 @@ begin
       using errcode = '23514';
   end if;
 
+  if not public.blog_text_is_clean(coalesce(new.title, ''), 300)
+     or not public.blog_text_is_clean(coalesce(new.excerpt, ''), 600)
+     or not public.blog_text_is_clean(coalesce(new.category, ''), 120)
+     or not public.blog_text_is_clean(coalesce(new.author, ''), 160)
+     or not public.blog_text_is_clean(coalesce(new.cover_alt, ''), 300)
+     or not public.blog_text_is_clean(coalesce(new.seo_title, ''), 300)
+     or not public.blog_text_is_clean(coalesce(new.seo_description, ''), 600)
+     or not public.blog_text_is_clean(coalesce(new.series, ''), 160)
+     or not public.blog_text_is_clean(coalesce(new.cta_label, ''), 120)
+     or not public.blog_text_is_clean(coalesce(new.author_title, ''), 160)
+     or not public.blog_text_is_clean(coalesce(new.author_bio, ''), 1000)
+     or not public.blog_text_is_clean(coalesce(new.focus_keyword, ''), 120)
+     or not public.blog_text_is_clean(coalesce(new.og_title, ''), 300)
+     or not public.blog_text_is_clean(coalesce(new.og_description, ''), 600)
+     or (new.series_order is not null
+         and new.series_order not between 0 and 100000) then
+    raise exception 'a text field exceeds its cap (title 300, excerpt/seo_description/og_description 600, category/cta_label/focus_keyword 120, author/series/author_title 160, cover_alt/seo_title/og_title 300, author_bio 1000, series_order 0-100000) or contains control characters.'
+      using errcode = '23514';
+  end if;
+
   if not public.blog_url_is_valid(new.cover_image)
      or not public.blog_url_is_valid(new.cta_url)
      or not public.blog_url_is_valid(new.author_avatar_url)
      or not public.blog_url_is_valid(new.author_url)
      or not public.blog_url_is_valid(new.canonical_url)
      or not public.blog_url_is_valid(new.og_image_url) then
-    raise exception 'cover_image, cta_url, author_avatar_url, author_url, canonical_url and og_image_url must be null, an https:// URL, or a site-relative /path (never //host, javascript:, data:, http: or credential URLs).'
+    raise exception 'cover_image, cta_url, author_avatar_url, author_url, canonical_url and og_image_url must be null, an https:// URL with a public host, or a site-relative /path (never //host, javascript:, data:, http:, credential or private/localhost URLs).'
       using errcode = '23514';
   end if;
 
@@ -767,7 +1202,7 @@ begin
   end if;
 
   if not public.blog_body_blocks_are_valid(new.body) then
-    raise exception 'body contains an unsupported block type/property or a link/media URL that is not https:// or site-relative (never //host, javascript:, data:, http: or credential URLs).'
+    raise exception 'body is outside the editor block shape or contains a link/media URL that is not https:// with a public host or site-relative (never //host, javascript:, data:, http:, credential or private/localhost URLs).'
       using errcode = '23514';
   end if;
 
@@ -787,6 +1222,8 @@ begin
   end if;
   for item in select value from jsonb_array_elements(new.faq) loop
     if jsonb_typeof(item) <> 'object'
+       or (select count(*) from jsonb_object_keys(item)) <> 2
+       or not (item ? 'question' and item ? 'answer')
        or jsonb_typeof(item -> 'question') is distinct from 'string'
        or jsonb_typeof(item -> 'answer') is distinct from 'string'
        or length(btrim(item ->> 'question')) not between 1 and 300
@@ -804,11 +1241,13 @@ begin
   end if;
   for item in select value from jsonb_array_elements(new.reference_links) loop
     if jsonb_typeof(item) <> 'object'
+       or (select count(*) from jsonb_object_keys(item)) <> 2
+       or not (item ? 'label' and item ? 'url')
        or jsonb_typeof(item -> 'label') is distinct from 'string'
        or jsonb_typeof(item -> 'url') is distinct from 'string'
        or length(btrim(item ->> 'label')) not between 1 and 300
        or not public.blog_url_is_valid(item ->> 'url') then
-      raise exception 'each reference_links item needs a label (1-300 chars) and an https:// or site-relative url.'
+      raise exception 'each reference_links item needs a label (1-300 chars) and an https:// (public host) or site-relative url.'
         using errcode = '23514';
     end if;
   end loop;
@@ -878,10 +1317,15 @@ begin
   v_role := public.blog_current_role();
 
   if tg_op = 'INSERT' then
-    -- Server timestamps only: a client-supplied created_at must not
-    -- future-date (or backdate) a post in listings.
+    -- Server-generated identity and timestamps only: a client-supplied
+    -- id must not squat a chosen UUID, and created_at must not
+    -- future-date (or backdate) a post in listings. The view counter
+    -- and trash timestamp are system fields for every role.
+    new.id := gen_random_uuid();
     new.created_at := now();
     new.updated_at := now();
+    new.views_count := 0;
+    new.trashed_at := null;
     if v_role = 'super_admin' then
       if new.status in ('archived', 'trash') then
         raise exception 'A new post cannot be created as %; create a draft first.', new.status
@@ -893,10 +1337,8 @@ begin
         raise exception 'Editors (admin) can only create draft or in_review posts; a Publisher (super_admin) must approve, schedule or publish.'
           using errcode = '42501';
       end if;
-      -- Editors never set the publish date or the view counter.
+      -- Editors never set the publish date.
       new.published_at := null;
-      new.views_count := 0;
-      new.trashed_at := null;
       return new;
     end if;
     raise exception 'You do not have permission to create blog posts.' using errcode = '42501';
@@ -914,15 +1356,24 @@ begin
       using errcode = '42501';
   end if;
 
-  -- UPDATE
+  -- UPDATE: identity, creation time and the view counter are pinned
+  -- for every authenticated writer, so a direct PostgREST update
+  -- cannot move a post in listings, re-key it, or inflate views. The
+  -- views RPC path returned earlier; updated_at is server-set by its
+  -- own trigger.
+  new.id := old.id;
+  new.created_at := old.created_at;
+  new.views_count := old.views_count;
   if v_role = 'super_admin' then
     if old.status = 'trash' and new.status <> 'draft' then
       raise exception 'A trashed post must be restored to draft before any other change.'
         using errcode = '42501';
     end if;
     if new.status = 'trash' and old.status <> 'trash' then
-      new.trashed_at := coalesce(new.trashed_at, now());
-    elsif new.status <> 'trash' then
+      new.trashed_at := now();
+    elsif new.status = 'trash' then
+      new.trashed_at := old.trashed_at;
+    else
       new.trashed_at := null;
     end if;
     return new;
@@ -933,7 +1384,6 @@ begin
         using errcode = '42501';
     end if;
     new.published_at := old.published_at;
-    new.views_count := old.views_count;
     new.trashed_at := old.trashed_at;
     return new;
   end if;
@@ -1000,6 +1450,166 @@ grant insert, update, delete on public.blog_posts to authenticated;
 -- ---------------------------------------------------------------------
 -- 6. Autosave / manual-save versions
 -- ---------------------------------------------------------------------
+-- Strict version-snapshot shape, mirroring validateBlogSnapshot() in
+-- src/lib/blog-admin.ts: exactly the 29 editor fields, per-field type
+-- and length caps (the same caps saveBlogPost applies), the URL rule
+-- on every link field, strict tags/FAQ/references with exact item
+-- keys, a valid workflow status and ISO publish date, and a fully
+-- validated BlockNote body. Anything else is rejected on insert,
+-- including direct PostgREST writes, so a snapshot can never store
+-- fields the editor would load back unchecked on restore.
+create or replace function public.blog_snapshot_is_valid(p_snapshot jsonb)
+returns boolean
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  v_item jsonb;
+  v_tag jsonb;
+  v_field text;
+  v_cap integer;
+begin
+  if jsonb_typeof(p_snapshot) <> 'object' then
+    return false;
+  end if;
+  if (select count(*) from jsonb_object_keys(p_snapshot)) <> 29
+     or exists (
+       select 1 from jsonb_object_keys(p_snapshot) as k
+        where k not in (
+          'title','slug','excerpt','category','author','cover_image',
+          'cover_alt','seo_title','seo_description','status',
+          'published_at','tags','series','series_order','faq',
+          'reference_links','cta_label','cta_url','author_title',
+          'author_bio','author_avatar_url','author_url',
+          'focus_keyword','canonical_url','noindex','og_title',
+          'og_description','og_image_url','blocks')) then
+    return false;
+  end if;
+
+  for v_field, v_cap in
+    select * from (values
+      ('title', 300), ('excerpt', 600), ('category', 120),
+      ('author', 160), ('cover_alt', 300), ('seo_title', 300),
+      ('seo_description', 600), ('series', 160), ('cta_label', 120),
+      ('author_title', 160), ('author_bio', 1000),
+      ('focus_keyword', 120), ('og_title', 300),
+      ('og_description', 600)
+    ) as caps(field, cap)
+  loop
+    if jsonb_typeof(p_snapshot -> v_field) is distinct from 'string'
+       or not public.blog_text_is_clean(p_snapshot ->> v_field, v_cap) then
+      return false;
+    end if;
+  end loop;
+
+  foreach v_field in array array[
+    'cover_image','cta_url','author_avatar_url','author_url',
+    'canonical_url','og_image_url']
+  loop
+    if jsonb_typeof(p_snapshot -> v_field) is distinct from 'string'
+       or length(p_snapshot ->> v_field) > 1000
+       or not public.blog_url_is_valid(
+            nullif(p_snapshot ->> v_field, '')) then
+      return false;
+    end if;
+  end loop;
+
+  if jsonb_typeof(p_snapshot -> 'slug') is distinct from 'string'
+     or ((p_snapshot ->> 'slug') <> ''
+         and ((p_snapshot ->> 'slug') !~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+              or length(p_snapshot ->> 'slug') > 200)) then
+    return false;
+  end if;
+  if coalesce(p_snapshot ->> 'status', '') not in (
+    'draft','in_review','approved','scheduled','published','archived',
+    'trash') then
+    return false;
+  end if;
+  if jsonb_typeof(p_snapshot -> 'published_at') not in ('null', 'string') then
+    return false;
+  end if;
+  if jsonb_typeof(p_snapshot -> 'published_at') = 'string' then
+    if length(p_snapshot ->> 'published_at') > 40
+       or (p_snapshot ->> 'published_at') !~
+          '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$' then
+      return false;
+    end if;
+    begin
+      perform (p_snapshot ->> 'published_at')::timestamptz;
+    exception when others then
+      return false;
+    end;
+  end if;
+  if jsonb_typeof(p_snapshot -> 'noindex') <> 'boolean' then
+    return false;
+  end if;
+  if jsonb_typeof(p_snapshot -> 'series_order') not in ('null', 'number')
+     or (jsonb_typeof(p_snapshot -> 'series_order') = 'number'
+         and ((p_snapshot ->> 'series_order')::numeric
+              <> trunc((p_snapshot ->> 'series_order')::numeric)
+              or (p_snapshot ->> 'series_order')::numeric
+                 not between 0 and 100000)) then
+    return false;
+  end if;
+
+  if jsonb_typeof(p_snapshot -> 'tags') <> 'array'
+     or jsonb_array_length(p_snapshot -> 'tags') > 20 then
+    return false;
+  end if;
+  for v_tag in select value from jsonb_array_elements(p_snapshot -> 'tags') loop
+    if jsonb_typeof(v_tag) <> 'string'
+       or length(v_tag #>> '{}') not between 1 and 60
+       or (v_tag #>> '{}') ~ '[[:cntrl:]]' then
+      return false;
+    end if;
+  end loop;
+
+  if jsonb_typeof(p_snapshot -> 'faq') <> 'array'
+     or jsonb_array_length(p_snapshot -> 'faq') > 30
+     or pg_column_size(p_snapshot -> 'faq') > 131072 then
+    return false;
+  end if;
+  for v_item in select value from jsonb_array_elements(p_snapshot -> 'faq') loop
+    if jsonb_typeof(v_item) <> 'object'
+       or (select count(*) from jsonb_object_keys(v_item)) <> 2
+       or not (v_item ? 'question' and v_item ? 'answer')
+       or jsonb_typeof(v_item -> 'question') is distinct from 'string'
+       or jsonb_typeof(v_item -> 'answer') is distinct from 'string'
+       or length(btrim(v_item ->> 'question')) not between 1 and 300
+       or length(btrim(v_item ->> 'answer')) not between 1 and 2000 then
+      return false;
+    end if;
+  end loop;
+
+  if jsonb_typeof(p_snapshot -> 'reference_links') <> 'array'
+     or jsonb_array_length(p_snapshot -> 'reference_links') > 50
+     or pg_column_size(p_snapshot -> 'reference_links') > 131072 then
+    return false;
+  end if;
+  for v_item in
+    select value from jsonb_array_elements(p_snapshot -> 'reference_links')
+  loop
+    if jsonb_typeof(v_item) <> 'object'
+       or (select count(*) from jsonb_object_keys(v_item)) <> 2
+       or not (v_item ? 'label' and v_item ? 'url')
+       or jsonb_typeof(v_item -> 'label') is distinct from 'string'
+       or jsonb_typeof(v_item -> 'url') is distinct from 'string'
+       or length(btrim(v_item ->> 'label')) not between 1 and 300
+       or coalesce(v_item ->> 'url', '') = ''
+       or not public.blog_url_is_valid(v_item ->> 'url') then
+      return false;
+    end if;
+  end loop;
+
+  return coalesce(public.blog_blocks_are_valid(p_snapshot -> 'blocks'), false);
+end
+$$;
+
+revoke all on function public.blog_snapshot_is_valid(jsonb) from public;
+grant execute on function public.blog_snapshot_is_valid(jsonb)
+  to anon, authenticated, service_role;
+
 create table if not exists public.blog_post_versions (
   id uuid primary key default gen_random_uuid(),
   post_id uuid not null references public.blog_posts(id) on delete cascade,
@@ -1051,27 +1661,28 @@ begin
 end
 $$;
 
--- A versions table from an earlier draft must not already hold unsafe
--- snapshots: abort rather than keep a poisoned history. (On a fresh
--- table this is a no-op.)
+-- A versions table from an earlier draft must not already hold
+-- snapshots outside the strict shape: abort rather than keep a
+-- poisoned history. (On a fresh table this is a no-op.)
 do $$
 begin
   if exists (
     select 1 from public.blog_post_versions v
-     where (v.snapshot ? 'blocks'
-            and not public.blog_blocks_are_valid(v.snapshot -> 'blocks'))
-        or not public.blog_url_is_valid(nullif(v.snapshot ->> 'cover_image', ''))
-        or not public.blog_url_is_valid(nullif(v.snapshot ->> 'cta_url', ''))
-        or not public.blog_url_is_valid(nullif(v.snapshot ->> 'author_avatar_url', ''))
-        or not public.blog_url_is_valid(nullif(v.snapshot ->> 'author_url', ''))
-        or not public.blog_url_is_valid(nullif(v.snapshot ->> 'canonical_url', ''))
-        or not public.blog_url_is_valid(nullif(v.snapshot ->> 'og_image_url', ''))
+     where public.blog_snapshot_is_valid(v.snapshot) is not true
   ) then
-    raise exception 'blog_post_versions already contains snapshots with unsafe block or URL content. Inspect and remove those rows by hand, then re-run this migration.'
+    raise exception 'blog_post_versions already contains snapshots outside the strict editor shape (fields, caps, URLs or blocks). Inspect and remove those rows by hand, then re-run this migration.'
       using errcode = '23514';
   end if;
 end
 $$;
+
+-- The list-display title/status always come from the snapshot itself;
+-- normalise any earlier rows that disagree (guard dropped above).
+update public.blog_post_versions
+   set title = nullif(snapshot ->> 'title', ''),
+       status = snapshot ->> 'status'
+ where title is distinct from nullif(snapshot ->> 'title', '')
+    or status is distinct from (snapshot ->> 'status');
 
 create unique index if not exists blog_post_versions_seq_key
   on public.blog_post_versions (seq);
@@ -1079,6 +1690,8 @@ create index if not exists blog_post_versions_post_seq_idx
   on public.blog_post_versions (post_id, seq desc);
 create index if not exists blog_post_versions_post_created_idx
   on public.blog_post_versions (post_id, created_at desc);
+create index if not exists blog_post_versions_creator_created_idx
+  on public.blog_post_versions (created_by, created_at desc);
 
 alter table public.blog_post_versions enable row level security;
 
@@ -1126,8 +1739,9 @@ create policy blog_post_versions_editor_insert on public.blog_post_versions
   );
 
 -- No UPDATE policy: versions are immutable. Delete is Publisher, or the
--- creator pruning their own autosaves. The prune trigger below keeps
--- the latest 50 per post regardless of who asks.
+-- creator pruning their own autosaves. The prune trigger below
+-- keeps the latest 50 per post plus the latest 20 non-autosave
+-- versions, regardless of who asks.
 drop policy if exists blog_post_versions_delete on public.blog_post_versions;
 create policy blog_post_versions_delete on public.blog_post_versions
   for delete to authenticated
@@ -1148,11 +1762,18 @@ grant insert (post_id, created_by, source, title, status, snapshot)
 
 -- Version guard for every writer, including direct PostgREST and
 -- service-role: server-generated id and timestamp (client values are
--- ignored, never trusted), immutable rows, snapshot blocks and URL
--- fields validated like a manual save, and created_by pinned to the
--- caller when there is one. Together with seq-ordered pruning below,
--- no client can future-date a version to survive pruning while
--- legitimate history is deleted.
+-- ignored, never trusted), immutable rows, the strict snapshot shape
+-- (blog_snapshot_is_valid), list title/status pinned from the
+-- snapshot, created_by pinned to the caller when there is one, and a
+-- spam bound for authenticated writers: at most one version per post
+-- per user every 10 seconds (the editor autosaves every 30) and at
+-- most 240 per user per hour, whatever source label the client
+-- claims. An advisory lock per post serialises concurrent inserts so
+-- the rate check and the prune below cannot race. Together with
+-- seq-ordered pruning, no client can future-date a version to survive
+-- pruning or flood the history to push legitimate versions out.
+-- Service-role writers (no JWT subject) are the operator's own jobs
+-- and are exempt from the rate bound only.
 create or replace function public.blog_post_versions_guard()
 returns trigger
 language plpgsql
@@ -1167,22 +1788,30 @@ begin
   if auth.uid() is not null and new.created_by is distinct from auth.uid() then
     raise exception 'created_by must be the signed-in user.' using errcode = '42501';
   end if;
-  if (select count(*) from jsonb_object_keys(new.snapshot)) > 50 then
-    raise exception 'Version snapshot has too many fields.' using errcode = '23514';
-  end if;
-  if new.snapshot ? 'blocks'
-     and not public.blog_blocks_are_valid(new.snapshot -> 'blocks') then
-    raise exception 'Version snapshot contains an unsupported block type/property or a link/media URL that is not https:// or site-relative (never //host, javascript:, data:, http: or credential URLs).'
+  if public.blog_snapshot_is_valid(new.snapshot) is not true then
+    raise exception 'Version snapshot is outside the strict editor shape: exactly the editor fields with their caps, https:// (public host) or site-relative URLs, and a valid BlockNote body.'
       using errcode = '23514';
   end if;
-  if not public.blog_url_is_valid(nullif(new.snapshot ->> 'cover_image', ''))
-     or not public.blog_url_is_valid(nullif(new.snapshot ->> 'cta_url', ''))
-     or not public.blog_url_is_valid(nullif(new.snapshot ->> 'author_avatar_url', ''))
-     or not public.blog_url_is_valid(nullif(new.snapshot ->> 'author_url', ''))
-     or not public.blog_url_is_valid(nullif(new.snapshot ->> 'canonical_url', ''))
-     or not public.blog_url_is_valid(nullif(new.snapshot ->> 'og_image_url', '')) then
-    raise exception 'Version snapshot URL fields must be empty, an https:// URL, or a site-relative /path (never //host, javascript:, data:, http: or credential URLs).'
-      using errcode = '23514';
+  new.title := nullif(new.snapshot ->> 'title', '');
+  new.status := new.snapshot ->> 'status';
+  perform pg_advisory_xact_lock(
+    hashtextextended('blog_post_versions:' || new.post_id::text, 0));
+  if auth.uid() is not null then
+    if exists (
+      select 1 from public.blog_post_versions v
+       where v.post_id = new.post_id
+         and v.created_by = auth.uid()
+         and v.created_at > now() - interval '10 seconds'
+    ) then
+      raise exception 'Versions are limited to one per post every 10 seconds. Wait and save again.'
+        using errcode = '23514';
+    end if;
+    if (select count(*) from public.blog_post_versions v
+         where v.created_by = auth.uid()
+           and v.created_at > now() - interval '1 hour') >= 240 then
+      raise exception 'Version limit reached (240 per hour). Try again later.'
+        using errcode = '23514';
+    end if;
   end if;
   return new;
 end
@@ -1195,14 +1824,18 @@ create trigger trg_blog_post_versions_guard
   before insert or update on public.blog_post_versions
   for each row execute function public.blog_post_versions_guard();
 
--- Spam bound in the database, not only in the app: every insert prunes
--- the post back to its latest 50 versions by insertion sequence (seq),
--- never by a client-supplied timestamp, whoever created the older
--- ones. Security definer so an Editor's autosave can prune rows the
--- delete policy would not let them touch. Insert itself is already
--- limited by policy to Editors/Publishers with created_by = auth.uid(),
--- and each snapshot is capped at 1 MiB above, so storage per post is
--- bounded at about 50 MiB worst case and far less in practice.
+-- Retention bound in the database, not only in the app: every insert
+-- prunes the post back to its latest 50 versions by insertion
+-- sequence (seq), never by a client-supplied timestamp, plus the
+-- latest 20 non-autosave (manual_save/clone/restore) versions even
+-- when autosaves have pushed them past 50, so an autosave flood
+-- cannot prune out manual-save history. Security definer so an
+-- Editor's autosave can prune rows the delete policy would not let
+-- them touch. Insert itself is limited by policy to
+-- Editors/Publishers with created_by = auth.uid(), rate-limited by
+-- the guard above, and each snapshot is capped at 1 MiB, so storage
+-- per post is bounded at about 70 MiB worst case and far less in
+-- practice.
 create or replace function public.blog_post_versions_prune()
 returns trigger
 language plpgsql
@@ -1217,6 +1850,13 @@ begin
         where post_id = new.post_id
         order by seq desc
         limit 50
+     )
+     and v.id not in (
+       select id from public.blog_post_versions
+        where post_id = new.post_id
+          and source <> 'autosave'
+        order by seq desc
+        limit 20
      );
   return new;
 end
@@ -1232,6 +1872,13 @@ create trigger trg_blog_post_versions_prune
 -- ---------------------------------------------------------------------
 -- 7. Slug redirects (old slug -> current slug, for 301s on the blog)
 -- ---------------------------------------------------------------------
+-- Redirects are written ONLY by the blog_posts_record_slug_redirect
+-- trigger below, in the same transaction as the slug change that
+-- justifies them. Authenticated clients have no INSERT/UPDATE/DELETE
+-- grant or policy on this table, so neither an Editor nor a Publisher
+-- can fabricate, retarget or delete a redirect through direct
+-- PostgREST calls; the only way to create one is to actually rename a
+-- post. Service-role writers remain the operator's own responsibility.
 create table if not exists public.blog_slug_redirects (
   id uuid primary key default gen_random_uuid(),
   post_id uuid references public.blog_posts(id) on delete cascade,
@@ -1268,96 +1915,113 @@ begin
 end
 $$;
 
+-- Backfill for rows an earlier draft may have left: a redirect whose
+-- old_slug a post currently owns shadows that post and is stale, and
+-- chains (A -> B -> C) are flattened to A -> C so every hop the
+-- public blog needs is a direct row. Cycle-closing updates are
+-- skipped; the guard trigger below rejects new cycles, and a
+-- pre-existing cycle stays invisible to anon because its chain never
+-- reaches a published post. Bounded loop; the table is small.
+delete from public.blog_slug_redirects r
+ where exists (
+   select 1 from public.blog_posts bp where bp.slug = r.old_slug
+ );
+do $$
+declare
+  v_changed integer;
+  v_rounds integer := 0;
+begin
+  loop
+    update public.blog_slug_redirects r
+       set new_slug = t.new_slug
+      from public.blog_slug_redirects t
+     where r.new_slug = t.old_slug
+       and t.new_slug <> r.old_slug
+       and r.new_slug <> t.new_slug;
+    get diagnostics v_changed = row_count;
+    v_rounds := v_rounds + 1;
+    exit when v_changed = 0 or v_rounds >= 50;
+  end loop;
+end
+$$;
+
 alter table public.blog_slug_redirects enable row level security;
 
--- Public read is only for redirects whose target is a live, due,
--- published post, which is the only case the public blog may 301.
--- Redirects to drafts or scheduled posts stay invisible to anon, so
--- they cannot leak an unpublished slug. Editors/Publishers read all
--- rows through the editor policy below (needed to flatten chains and
--- clear stale rows).
+-- True when following redirects from p_old_slug (bounded, cycle-safe)
+-- reaches a live, due, published post. Security definer so the
+-- public-read policy can walk the whole chain: with a plain
+-- target-is-published check, the first hop of a chain A -> B -> C
+-- was invisible to anon and the old URL 404ed. Only the boolean is
+-- exposed; redirects to drafts/scheduled posts stay invisible, so an
+-- unpublished slug cannot leak through a chain either.
+create or replace function public.blog_redirect_is_public(p_old_slug text)
+returns boolean
+language plpgsql
+security definer
+stable
+set search_path = public, pg_temp
+as $$
+declare
+  v_slug text := p_old_slug;
+  v_next text;
+  v_hops integer := 0;
+begin
+  loop
+    if exists (
+      select 1 from public.blog_posts bp
+       where bp.slug = v_slug
+         and bp.status = 'published'
+         and (bp.published_at is null or bp.published_at <= now())
+    ) then
+      return v_hops > 0;
+    end if;
+    select r.new_slug into v_next
+      from public.blog_slug_redirects r
+     where r.old_slug = v_slug;
+    if v_next is null then
+      return false;
+    end if;
+    v_slug := v_next;
+    v_hops := v_hops + 1;
+    if v_hops > 50 then
+      return false;
+    end if;
+  end loop;
+end
+$$;
+
+revoke all on function public.blog_redirect_is_public(text) from public;
+grant execute on function public.blog_redirect_is_public(text)
+  to anon, authenticated, service_role;
+
 drop policy if exists blog_slug_redirects_public_read on public.blog_slug_redirects;
 create policy blog_slug_redirects_public_read on public.blog_slug_redirects
   for select to anon, authenticated
-  using (
-    exists (
-      select 1 from public.blog_posts bp
-       where bp.slug = blog_slug_redirects.new_slug
-         and bp.status = 'published'
-         and (bp.published_at is null or bp.published_at <= now())
-    )
-  );
+  using (public.blog_redirect_is_public(old_slug));
 
 drop policy if exists blog_slug_redirects_editor_select on public.blog_slug_redirects;
 create policy blog_slug_redirects_editor_select on public.blog_slug_redirects
   for select to authenticated
   using (public.blog_is_editor_or_publisher());
 
--- Insert: Editors/Publishers, as themselves, only for a target post
--- that exists (and matches post_id when one is given, which the app
--- always gives), and never from a slug a post currently owns, so a
--- redirect cannot shadow a live or draft article. This also makes
--- cycles uncreatable through RLS alone: new_slug is always a post slug
--- and old_slug never is. The trigger below is the backstop for writes
--- that bypass RLS.
+-- No write policies: drop any an earlier draft created. Writes happen
+-- only through the security-definer record trigger below (and the
+-- operator's service role).
 drop policy if exists blog_slug_redirects_editor_insert on public.blog_slug_redirects;
-create policy blog_slug_redirects_editor_insert on public.blog_slug_redirects
-  for insert to authenticated
-  with check (
-    public.blog_is_editor_or_publisher()
-    and created_by = auth.uid()
-    and not exists (
-      select 1 from public.blog_posts bp
-       where bp.slug = blog_slug_redirects.old_slug
-    )
-    and exists (
-      select 1 from public.blog_posts bp
-       where bp.slug = blog_slug_redirects.new_slug
-         and (blog_slug_redirects.post_id is null
-              or bp.id = blog_slug_redirects.post_id)
-    )
-  );
-
--- Update/delete: the creator, or a Publisher for any row. An Editor
--- cannot rewrite or remove another editor's redirects, and cannot
--- reassign created_by. The same target/old-slug rules apply on update,
--- which the app's chain-flattening satisfies (it retargets rows to the
--- post's new live slug).
 drop policy if exists blog_slug_redirects_editor_update on public.blog_slug_redirects;
-create policy blog_slug_redirects_editor_update on public.blog_slug_redirects
-  for update to authenticated
-  using (
-    public.blog_is_publisher()
-    or (public.blog_is_editor_or_publisher() and created_by = auth.uid())
-  )
-  with check (
-    public.blog_is_editor_or_publisher()
-    and (public.blog_is_publisher() or created_by = auth.uid())
-    and not exists (
-      select 1 from public.blog_posts bp
-       where bp.slug = blog_slug_redirects.old_slug
-    )
-    and exists (
-      select 1 from public.blog_posts bp
-       where bp.slug = blog_slug_redirects.new_slug
-         and (blog_slug_redirects.post_id is null
-              or bp.id = blog_slug_redirects.post_id)
-    )
-  );
-
 drop policy if exists blog_slug_redirects_publisher_delete on public.blog_slug_redirects;
 drop policy if exists blog_slug_redirects_delete on public.blog_slug_redirects;
-create policy blog_slug_redirects_delete on public.blog_slug_redirects
-  for delete to authenticated
-  using (
-    public.blog_is_publisher()
-    or (public.blog_is_editor_or_publisher() and created_by = auth.uid())
-  );
 
--- Cycle backstop for any writer, including service-role: following
--- new_slug -> old_slug links from the proposed target must never come
--- back to the proposed old_slug. Bounded walk; the table is small.
-create or replace function public.blog_slug_redirects_no_cycle()
+revoke insert, update, delete on public.blog_slug_redirects
+  from anon, authenticated;
+grant select on public.blog_slug_redirects to anon, authenticated;
+
+-- Guard for the writers that remain (record trigger, service role):
+-- server-generated id/created_at on insert, pinned id/created_at/
+-- created_by on update, and no cycles. Following new_slug -> old_slug
+-- links from the proposed target must never come back to the proposed
+-- old_slug. Bounded walk; the table is small.
+create or replace function public.blog_slug_redirects_guard()
 returns trigger
 language plpgsql
 security definer
@@ -1368,6 +2032,17 @@ declare
   v_next text;
   v_hops integer := 0;
 begin
+  if tg_op = 'INSERT' then
+    new.id := gen_random_uuid();
+    new.created_at := now();
+    if auth.uid() is not null then
+      new.created_by := auth.uid();
+    end if;
+  else
+    new.id := old.id;
+    new.created_at := old.created_at;
+    new.created_by := old.created_by;
+  end if;
   loop
     if v_slug = new.old_slug then
       raise exception 'Slug redirect % -> % would create a cycle.', new.old_slug, new.new_slug
@@ -1389,16 +2064,96 @@ begin
 end
 $$;
 
-revoke all on function public.blog_slug_redirects_no_cycle() from public;
+revoke all on function public.blog_slug_redirects_guard() from public;
 
 drop trigger if exists trg_blog_slug_redirects_no_cycle on public.blog_slug_redirects;
-create trigger trg_blog_slug_redirects_no_cycle
+drop trigger if exists trg_blog_slug_redirects_guard on public.blog_slug_redirects;
+create trigger trg_blog_slug_redirects_guard
   before insert or update on public.blog_slug_redirects
-  for each row execute function public.blog_slug_redirects_no_cycle();
+  for each row execute function public.blog_slug_redirects_guard();
+drop function if exists public.blog_slug_redirects_no_cycle();
 
-revoke insert, update, delete on public.blog_slug_redirects from anon;
-grant select on public.blog_slug_redirects to anon, authenticated;
-grant insert, update, delete on public.blog_slug_redirects to authenticated;
+-- An Editor may not claim a slug another post's redirect starts from,
+-- by creating a post with it or renaming onto it: that would shadow
+-- or destroy a live redirect. A Publisher may claim it (the record
+-- trigger then removes the stale redirect), and renaming a post back
+-- to its own former slug is always allowed. Service-role writes are
+-- exempt, as with the workflow guard.
+create or replace function public.blog_posts_slug_claim_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and new.slug = old.slug then
+    return new;
+  end if;
+  if public.blog_current_role() = 'super_admin' then
+    return new;
+  end if;
+  if exists (
+    select 1 from public.blog_slug_redirects r
+     where r.old_slug = new.slug
+       and r.post_id is distinct from new.id
+  ) then
+    raise exception 'Slug "%" was previously used by another post and redirects to it. Choose a different slug, or ask a Publisher (super_admin) to release it.', new.slug
+      using errcode = '42501';
+  end if;
+  return new;
+end
+$$;
+
+revoke all on function public.blog_posts_slug_claim_guard() from public;
+
+drop trigger if exists trg_blog_posts_slug_claim_guard on public.blog_posts;
+create trigger trg_blog_posts_slug_claim_guard
+  before insert or update of slug on public.blog_posts
+  for each row execute function public.blog_posts_slug_claim_guard();
+
+-- Record renames atomically with the post write: clear a redirect
+-- starting at the claimed slug, flatten every chain that pointed at
+-- the old slug onto the new slug, then upsert old -> new. Because
+-- this runs as the trigger owner, it works for Editors renaming
+-- drafts while direct redirect writes stay impossible for everyone.
+create or replace function public.blog_posts_record_slug_redirect()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if tg_op = 'INSERT' then
+    delete from public.blog_slug_redirects where old_slug = new.slug;
+    return new;
+  end if;
+  if new.slug = old.slug then
+    return new;
+  end if;
+  delete from public.blog_slug_redirects where old_slug = new.slug;
+  update public.blog_slug_redirects
+     set new_slug = new.slug
+   where new_slug = old.slug;
+  insert into public.blog_slug_redirects
+    (post_id, old_slug, new_slug, created_by)
+  values (new.id, old.slug, new.slug, auth.uid())
+  on conflict (old_slug) do update
+    set new_slug = excluded.new_slug,
+        post_id = excluded.post_id,
+        created_by = excluded.created_by;
+  return new;
+end
+$$;
+
+revoke all on function public.blog_posts_record_slug_redirect() from public;
+
+drop trigger if exists trg_blog_posts_record_slug_redirect on public.blog_posts;
+create trigger trg_blog_posts_record_slug_redirect
+  after insert or update of slug on public.blog_posts
+  for each row execute function public.blog_posts_record_slug_redirect();
 
 -- ---------------------------------------------------------------------
 -- 8. View counter RPC + scheduled promotion
@@ -1425,6 +2180,16 @@ $$;
 revoke all on function public.increment_blog_post_views(text) from public;
 grant execute on function public.increment_blog_post_views(text) to anon, authenticated;
 
+-- Promotion revalidates every due post at publish time: each row is
+-- promoted in its own subtransaction, so the content-validation
+-- trigger (slug, field caps, URL rule, BlockNote shape, tags/FAQ/
+-- references) runs against the row as stored now, not as it was when
+-- scheduled. A post that no longer validates (rules tightened since
+-- scheduling, or a service-role write that predates a rule) stays
+-- scheduled and is reported by NOTICE with its id and the reason,
+-- instead of either going live unchecked or aborting promotion for
+-- every other due post. An advisory lock keeps concurrent callers
+-- (pg_cron plus the HTTP endpoint plus lazy promotion) from racing.
 create or replace function public.publish_due_blog_posts()
 returns integer
 language plpgsql
@@ -1432,14 +2197,35 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_count integer;
+  v_count integer := 0;
+  v_post record;
 begin
-  update public.blog_posts
-     set status = 'published'
-   where status = 'scheduled'
-     and published_at is not null
-     and published_at <= now();
-  get diagnostics v_count = row_count;
+  if not pg_try_advisory_xact_lock(
+    hashtextextended('publish_due_blog_posts', 0)) then
+    return 0;
+  end if;
+  for v_post in
+    select id, slug from public.blog_posts
+     where status = 'scheduled'
+       and published_at is not null
+       and published_at <= now()
+     order by published_at, id
+  loop
+    begin
+      update public.blog_posts
+         set status = 'published'
+       where id = v_post.id
+         and status = 'scheduled'
+         and published_at is not null
+         and published_at <= now();
+      if found then
+        v_count := v_count + 1;
+      end if;
+    exception when others then
+      raise notice 'publish_due_blog_posts: post % (%) left scheduled, revalidation failed: %',
+        v_post.id, v_post.slug, sqlerrm;
+    end;
+  end loop;
   return v_count;
 end
 $$;
@@ -1469,9 +2255,9 @@ end
 $$;
 
 comment on table public.blog_post_versions is
-  'Autosave/manual-save snapshots of blog_posts editor state. Immutable; id and created_at are server-generated (client values ignored); snapshot capped at 1 MiB with validated blocks/URLs; latest 50 kept per post by insertion sequence (seq), never by client timestamps.';
+  'Autosave/manual-save snapshots of blog_posts editor state. Immutable; id and created_at are server-generated (client values ignored); strict snapshot shape capped at 1 MiB; rate-limited per user; latest 50 kept per post by insertion sequence (seq) plus latest 20 non-autosave, never by client timestamps.';
 comment on table public.blog_slug_redirects is
-  'Old blog slug -> current slug. Public read only when the target is published and due; the public blog should 301 old_slug to /blog/new_slug in that case.';
+  'Old blog slug -> current slug, written only by the slug-rename trigger (no authenticated write grant). Public read only when the chain reaches a published, due post; the public blog should 301 old_slug to /blog/new_slug in that case.';
 comment on column public.blog_posts.views_count is
   'Raw view increments via increment_blog_post_views(slug) RPC. Not unique visitors; can be inflated by anon callers.';
 comment on column public.blog_posts.status is

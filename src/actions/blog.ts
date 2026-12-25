@@ -20,6 +20,7 @@ import {
   parseTags,
   previewSaveStatus,
   validateBlogBlocks,
+  validateBlogSnapshot,
   type BlogPostSnapshot,
   type BlogStatus,
 } from '@/lib/blog-admin';
@@ -142,140 +143,84 @@ async function fetchPost(
 }
 
 /**
- * Remove a redirect that starts at a slug a post now owns, so the live
- * URL is not redirected away. Used when a post is created or cloned with
- * that slug, and before recording a rename redirect (where such a row
- * would also form a cycle). RLS lets the creator or a Publisher delete;
- * anyone else gets a warning naming what a Publisher must clear.
- * Returns false when a stale row exists and could not be removed.
+ * Slug redirects are written only by the database trigger
+ * blog_posts_record_slug_redirect (migration 20261225000001): a rename
+ * records old -> new, flattens chains and clears a redirect starting
+ * at the new slug, atomically with the post update. Authenticated
+ * clients have no INSERT/UPDATE/DELETE grant on blog_slug_redirects,
+ * so an Editor cannot fabricate a redirect through direct PostgREST
+ * calls. The app only pre-checks slug claims and verifies the result.
+ *
+ * A slug that is the old_slug of another post's redirect is a live
+ * redirect source: an Editor may not claim it for a new or renamed
+ * post (that would shadow or destroy the redirect); a Publisher may,
+ * and the trigger then removes the stale redirect. Renaming a post
+ * back to its own former slug is always allowed.
  */
-async function clearStaleRedirect(
+async function assertSlugNotRedirectClaim(
   supabase: Supabase,
   slug: string,
-  capability: string,
+  postId: string | null,
+  capability: string
+): Promise<void> {
+  const { data, error } = await supabase
+    .from('blog_slug_redirects')
+    .select('post_id')
+    .eq('old_slug', slug)
+    .maybeSingle();
+  if (error) {
+    // Migration not applied: no redirects table, nothing to claim.
+    if (isMissingBlogSchemaError(error)) return;
+    throw new Error(`Could not check slug redirects: ${error.message}`);
+  }
+  if (data && data.post_id !== postId && capability !== 'publisher') {
+    throw new Error(
+      `Slug "${slug}" was previously used by another post and redirects to it. Choose a different slug, or ask a Publisher (super_admin) to release it.`
+    );
+  }
+}
+
+/** Verify the database trigger recorded a rename redirect. */
+async function verifySlugRedirect(
+  supabase: Supabase,
+  oldSlug: string,
+  newSlug: string,
   warnings: string[]
-): Promise<boolean> {
-  const { data: stale, error: staleError } = await supabase
+): Promise<void> {
+  const { data, error } = await supabase
+    .from('blog_slug_redirects')
+    .select('new_slug')
+    .eq('old_slug', oldSlug)
+    .maybeSingle();
+  if (error) {
+    warnings.push(
+      isMissingBlogSchemaError(error)
+        ? `Slug changed from "${oldSlug}" but no redirect was recorded because the blog-admin migration is not applied yet. ${MIGRATION_HINT}`
+        : `Slug changed from "${oldSlug}", but checking the redirect failed: ${error.message}`
+    );
+    return;
+  }
+  if (!data || data.new_slug !== newSlug) {
+    warnings.push(
+      `Slug changed from "${oldSlug}", but no redirect to "${newSlug}" was recorded. Check blog_slug_redirects; the old URL may 404.`
+    );
+  }
+}
+
+/** Warn if a stale redirect still starts at a newly claimed slug. */
+async function warnStaleRedirect(
+  supabase: Supabase,
+  slug: string,
+  warnings: string[]
+): Promise<void> {
+  const { data, error } = await supabase
     .from('blog_slug_redirects')
     .select('id')
     .eq('old_slug', slug)
     .maybeSingle();
-  if (staleError) {
-    if (!isMissingBlogSchemaError(staleError)) {
-      warnings.push(
-        `Could not check for a stale redirect from "${slug}": ${staleError.message}`
-      );
-    }
-    return true;
-  }
-  if (!stale) return true;
-  const removed = await supabase
-    .from('blog_slug_redirects')
-    .delete()
-    .eq('old_slug', slug)
-    .select('id');
-  if (removed.data && removed.data.length > 0) return true;
-  warnings.push(
-    capability === 'publisher'
-      ? `A stale redirect from "${slug}" could not be removed; check blog_slug_redirects.`
-      : `A redirect from "${slug}" still exists and only its creator or a Publisher (super_admin) can remove it. Ask a Publisher to clear it so the live URL is not redirected away.`
-  );
-  return false;
-}
-
-async function recordSlugRedirect(
-  supabase: Supabase,
-  postId: string,
-  oldSlug: string,
-  newSlug: string,
-  userId: string,
-  capability: string,
-  warnings: string[]
-): Promise<void> {
-  if (!oldSlug || oldSlug === newSlug) return;
-
-  // A redirect starting at the new slug is stale (the post owns that
-  // slug now) and, if it points back towards the old slug, recording
-  // old -> new would close a cycle A -> B -> A. Clear it first; if it
-  // cannot be cleared, do not record a redirect that could loop.
-  const cleared = await clearStaleRedirect(supabase, newSlug, capability, warnings);
-  if (!cleared) {
+  if (!error && data) {
     warnings.push(
-      `No redirect from "${oldSlug}" was recorded, to avoid a possible redirect cycle. Clear the redirect from "${newSlug}" first, then save again.`
-    );
-    return;
-  }
-
-  // Cycle check for longer chains: following redirects from the new
-  // slug must never reach the old slug. (The database trigger enforces
-  // the same rule; this gives a readable warning instead of an error.)
-  let cursor: string | null = newSlug;
-  for (let hop = 0; cursor && hop < 50; hop += 1) {
-    if (cursor === oldSlug) {
-      warnings.push(
-        `No redirect from "${oldSlug}" to "${newSlug}" was recorded because it would create a redirect cycle. Check blog_slug_redirects.`
-      );
-      return;
-    }
-    const nextResult: {
-      data: { new_slug: string } | null;
-      error: { message: string } | null;
-    } = await supabase
-      .from('blog_slug_redirects')
-      .select('new_slug')
-      .eq('old_slug', cursor)
-      .maybeSingle();
-    if (nextResult.error) break;
-    cursor = nextResult.data?.new_slug ?? null;
-  }
-
-  // Flatten chains for this post: rows pointing at the old slug now
-  // point at the new slug. Rows belonging to a different post are left
-  // alone (RLS would reject retargeting them, and the old -> new
-  // redirect recorded below still resolves them in a second hop).
-  const { data: pointing, error: pointingError } = await supabase
-    .from('blog_slug_redirects')
-    .select('id,post_id')
-    .eq('new_slug', oldSlug);
-  if (pointingError && !isMissingBlogSchemaError(pointingError)) {
-    warnings.push(
-      `Slug changed from "${oldSlug}", but checking redirect chains failed: ${pointingError.message}`
-    );
-  }
-  const ownChains = (pointing ?? []).filter(
-    (row) => row.post_id === postId || row.post_id === null
-  );
-  const otherChains = (pointing ?? []).length - ownChains.length;
-  if (ownChains.length > 0) {
-    const flatten = await supabase
-      .from('blog_slug_redirects')
-      .update({ new_slug: newSlug })
-      .in('id', ownChains.map((row) => row.id as string))
-      .select('id');
-    const flattened = flatten.data?.length ?? 0;
-    if (flatten.error || flattened < ownChains.length) {
-      warnings.push(
-        flatten.error
-          ? `Slug changed from "${oldSlug}", but flattening older redirect chains failed: ${flatten.error.message}. Older URLs may need an extra redirect hop.`
-          : `Slug changed from "${oldSlug}", but only ${flattened} of ${ownChains.length} older redirect chains could be flattened (the rest belong to another editor). Older URLs may need an extra redirect hop.`
-      );
-    }
-  }
-  if (otherChains > 0) {
-    warnings.push(
-      `${otherChains} redirect(s) from another post still point at "${oldSlug}"; they resolve through the new redirect if the blog follows redirect chains.`
-    );
-  }
-
-  const upsert = await supabase.from('blog_slug_redirects').upsert(
-    { post_id: postId, old_slug: oldSlug, new_slug: newSlug, created_by: userId },
-    { onConflict: 'old_slug' }
-  );
-  if (upsert.error) {
-    warnings.push(
-      isMissingBlogSchemaError(upsert.error)
-        ? `Slug changed from "${oldSlug}" but no redirect was recorded because the blog-admin migration is not applied yet. ${MIGRATION_HINT}`
-        : `Slug changed from "${oldSlug}" but recording the redirect failed: ${upsert.error.message}`
+      `A redirect from "${slug}" still exists, so the live URL may be redirected away once published. This clears automatically once the blog-admin migration is applied; until then a Publisher must remove it from blog_slug_redirects.`
     );
   }
 }
@@ -287,6 +232,12 @@ async function recordVersion(
   source: 'autosave' | 'manual_save' | 'clone' | 'restore',
   snapshot: BlogPostSnapshot
 ): Promise<{ ok: boolean; migrationPending: boolean; message?: string }> {
+  // Same strict shape the database guard enforces, checked here so a
+  // malformed snapshot fails with a readable message, not a DB error.
+  const snapshotError = validateBlogSnapshot(snapshot);
+  if (snapshotError) {
+    return { ok: false, migrationPending: false, message: snapshotError };
+  }
   const { error } = await supabase.from('blog_post_versions').insert({
     post_id: postId,
     created_by: userId,
@@ -302,25 +253,12 @@ async function recordVersion(
       message: error.message,
     };
   }
-  // Keep the latest 50 versions per post. Best effort: RLS lets the
-  // creator prune their own rows and a Publisher prune any. Order by
-  // the database identity sequence (insertion order), never by a
-  // client-supplied timestamp: created_at is forced to now() by a
-  // trigger and seq cannot be supplied at all, so a direct PostgREST
-  // insert dated year 9999 cannot poison the history and prune out
-  // legitimate versions. The database prune trigger is the backstop.
-  const { data: stale } = await supabase
-    .from('blog_post_versions')
-    .select('id')
-    .eq('post_id', postId)
-    .order('seq', { ascending: false })
-    .range(50, 500);
-  if (stale && stale.length > 0) {
-    await supabase
-      .from('blog_post_versions')
-      .delete()
-      .in('id', stale.map((row) => row.id as string));
-  }
+  // Retention is owned by the database prune trigger (latest 50 by
+  // insertion sequence, plus the latest 20 non-autosave versions).
+  // The app deliberately does not prune: an app-side delete could
+  // remove manual-save history the trigger is keeping, and ordering
+  // by a client-visible timestamp would let a future-dated direct
+  // insert poison the history. created_at and seq are server-only.
   return { ok: true, migrationPending: false };
 }
 
@@ -389,6 +327,11 @@ export async function saveBlogPost(input: BlogPostInput): Promise<SaveBlogPostRe
   if (slugOwner && slugOwner.id !== input.id) {
     throw new Error(`Slug "${slug}" is already used by another post. Choose a different slug.`);
   }
+  // An Editor cannot claim a slug another post's redirect starts from
+  // (the database guard enforces the same rule for direct writes).
+  if (!existing || existing.slug !== slug) {
+    await assertSlugNotRedirectClaim(supabase, slug, input.id ?? null, capability);
+  }
 
   // Publish date rules. Scheduling is published_at in the future with
   // status scheduled; publishing with a future date would hide the post
@@ -449,7 +392,7 @@ export async function saveBlogPost(input: BlogPostInput): Promise<SaveBlogPostRe
     series_order:
       input.series_order === null || input.series_order === undefined
         ? null
-        : Math.max(0, Math.floor(Number(input.series_order)) || 0),
+        : Math.min(100_000, Math.max(0, Math.floor(Number(input.series_order)) || 0)),
     faq: parseFaq(input.faq),
     reference_links: parseReferences(input.reference_links),
     cta_label: clean(input.cta_label, 120),
@@ -542,20 +485,15 @@ export async function saveBlogPost(input: BlogPostInput): Promise<SaveBlogPostRe
   }
 
   if (!existing) {
-    // A brand-new post may reuse a slug an old redirect starts from;
-    // that redirect would send the live URL away once published.
-    await clearStaleRedirect(supabase, slug, capability, warnings);
+    // A Publisher claiming a former redirect slug has the stale
+    // redirect removed by the database trigger; warn if it is still
+    // there (migration not applied yet).
+    await warnStaleRedirect(supabase, slug, warnings);
   }
   if (existing && typeof existing.slug === 'string' && existing.slug !== slug) {
-    await recordSlugRedirect(
-      supabase,
-      savedId,
-      existing.slug,
-      slug,
-      caller.userId,
-      capability,
-      warnings
-    );
+    // The rename redirect is recorded by the database trigger in the
+    // same transaction as the slug update; verify it landed.
+    await verifySlugRedirect(supabase, existing.slug, slug, warnings);
   }
 
   const version = await recordVersion(supabase, savedId, caller.userId, 'manual_save', snapshot);
@@ -714,6 +652,13 @@ export async function cloneBlogPost(
     .select('slug')
     .like('slug', `${baseSlug}%`);
   const taken = new Set((siblings ?? []).map((row) => row.slug as string));
+  // A clone slug must not claim a slug another post's redirect starts
+  // from either; Editors are refused that claim by the database guard.
+  const { data: redirectSlugs } = await supabase
+    .from('blog_slug_redirects')
+    .select('old_slug')
+    .like('old_slug', `${baseSlug}%`);
+  for (const row of redirectSlugs ?? []) taken.add(row.old_slug as string);
   let slug = baseSlug;
   for (let n = 2; taken.has(slug); n += 1) {
     slug = `${baseSlug}-${n}`;
@@ -764,8 +709,7 @@ export async function cloneBlogPost(
   }
   if (result.error) throw new Error(result.error.message);
 
-  // The clone slug is new, but an old redirect may start from it.
-  await clearStaleRedirect(supabase, slug, blogCapability(caller.role), warnings);
+  await warnStaleRedirect(supabase, slug, warnings);
 
   await writeAuditLog(caller.userId, 'blog_post_cloned', 'blog_posts', result.data.id as string, {
     fromId: post.id,
@@ -802,25 +746,6 @@ export async function saveBlogAutosave(
   if (blocksError) {
     return { ok: false, migrationPending: false, message: blocksError };
   }
-  // Snapshot URL fields get the same rule as a manual save, so an
-  // unsafe link typed in the editor is never stored in a version.
-  for (const [label, value] of [
-    ['Cover image', snapshot.cover_image],
-    ['CTA link', snapshot.cta_url],
-    ['Author avatar', snapshot.author_avatar_url],
-    ['Author link', snapshot.author_url],
-    ['Canonical URL', snapshot.canonical_url],
-    ['OG image', snapshot.og_image_url],
-  ] as const) {
-    const url = clean(value, 1000);
-    if (url && !isValidBlogUrl(url)) {
-      return {
-        ok: false,
-        migrationPending: false,
-        message: `${label} must be an https:// URL or a site-relative path starting with a single slash.`,
-      };
-    }
-  }
   const supabase = await createClient();
   const { post, migrationPending } = await fetchPost(supabase, clean(postId, 80));
   if (!post) return { ok: false, migrationPending, message: 'Post not found.' };
@@ -840,15 +765,61 @@ export async function saveBlogAutosave(
       message: `Editors cannot edit a ${fromStatus} post.`,
     };
   }
-  const safeSnapshot: BlogPostSnapshot = {
-    ...snapshot,
-    title: clean(snapshot.title, 300),
-    slug: slugify(clean(snapshot.slug, 160)),
-    status: isBlogStatus(snapshot.status) ? snapshot.status : fromStatus,
-    tags: parseTags(snapshot.tags),
-    faq: parseFaq(snapshot.faq),
-    reference_links: parseReferences(snapshot.reference_links),
-  };
+  // Every snapshot field is rebuilt with the same caps and URL rule as
+  // a manual save; nothing is spread through unchecked, so extra or
+  // mistyped fields from a hostile client are never stored. The
+  // database guard (blog_snapshot_is_valid) enforces the same shape
+  // for direct PostgREST inserts.
+  let safeSnapshot: BlogPostSnapshot;
+  try {
+    const requestedAt = snapshot.published_at ? new Date(snapshot.published_at) : null;
+    safeSnapshot = {
+      title: clean(snapshot.title, 300),
+      slug: slugify(clean(snapshot.slug, 160)),
+      excerpt: clean(snapshot.excerpt, 600),
+      category: clean(snapshot.category, 120),
+      author: clean(snapshot.author, 160),
+      cover_image: cleanUrl(snapshot.cover_image, 'Cover image'),
+      cover_alt: clean(snapshot.cover_alt, 300),
+      seo_title: clean(snapshot.seo_title, 300),
+      seo_description: clean(snapshot.seo_description, 600),
+      status: isBlogStatus(snapshot.status) ? snapshot.status : fromStatus,
+      published_at:
+        requestedAt && !Number.isNaN(requestedAt.getTime())
+          ? requestedAt.toISOString()
+          : null,
+      tags: parseTags(snapshot.tags),
+      series: clean(snapshot.series, 160),
+      series_order:
+        snapshot.series_order === null || snapshot.series_order === undefined
+          ? null
+          : Math.min(
+              100_000,
+              Math.max(0, Math.floor(Number(snapshot.series_order)) || 0)
+            ),
+      faq: parseFaq(snapshot.faq),
+      reference_links: parseReferences(snapshot.reference_links),
+      cta_label: clean(snapshot.cta_label, 120),
+      cta_url: cleanUrl(snapshot.cta_url, 'CTA link'),
+      author_title: clean(snapshot.author_title, 160),
+      author_bio: clean(snapshot.author_bio, 1000),
+      author_avatar_url: cleanUrl(snapshot.author_avatar_url, 'Author avatar'),
+      author_url: cleanUrl(snapshot.author_url, 'Author link'),
+      focus_keyword: clean(snapshot.focus_keyword, 120),
+      canonical_url: cleanUrl(snapshot.canonical_url, 'Canonical URL'),
+      noindex: Boolean(snapshot.noindex),
+      og_title: clean(snapshot.og_title, 300),
+      og_description: clean(snapshot.og_description, 600),
+      og_image_url: cleanUrl(snapshot.og_image_url, 'OG image'),
+      blocks: snapshot.blocks,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      migrationPending: false,
+      message: err instanceof Error ? err.message : 'Autosave snapshot is invalid.',
+    };
+  }
   return recordVersion(supabase, post.id as string, caller.userId, 'autosave', safeSnapshot);
 }
 
@@ -897,6 +868,13 @@ export async function getBlogVersion(
     throw new Error(error.message);
   }
   if (!data) throw new Error('Version not found.');
+  // Never hand the editor an unchecked snapshot: one written before a
+  // validation rule tightened (or by a service-role writer) must fail
+  // loudly here instead of loading unsafe fields into the form.
+  const snapshotError = validateBlogSnapshot(data.snapshot);
+  if (snapshotError) {
+    throw new Error(`This version cannot be restored: ${snapshotError}`);
+  }
   return { snapshot: data.snapshot as BlogPostSnapshot };
 }
 

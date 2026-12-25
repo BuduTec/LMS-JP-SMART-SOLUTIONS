@@ -1216,7 +1216,7 @@ export function BlogEditor({
           ) : versions.length === 0 ? (
             <p className="text-sm text-slate-600">
               No versions yet. Autosave and every manual save add one here (latest 50
-              kept).
+              kept, plus the latest 20 manual saves).
             </p>
           ) : (
             <ul className="divide-y divide-slate-100 text-sm">

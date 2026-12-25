@@ -33,11 +33,14 @@ or deploy on the strength of the code review alone. Before merging:
       (`super_admin`): create, submit, approve, schedule, publish,
       trash, restore, preview (including selecting Published and
       clicking Preview on a draft, which must stay a draft), autosave
-      versions, slug rename redirect, export, and a direct PostgREST
-      attempt by an Editor to publish, to insert a version with a
-      future `created_at`, and to store a `javascript:` link or image
-      URL in the article body. All three direct attempts must fail or
-      be neutralised by the database.
+      versions, slug rename redirect, export, and direct PostgREST
+      attempts by an Editor to publish, to fabricate a slug redirect,
+      to claim another post's redirect slug, to insert a version with
+      a future `created_at` or a malformed snapshot, to spam versions,
+      to backdate `created_at` or inflate `views_count`, and to store
+      a `javascript:` or private/localhost link or image URL in the
+      article body. Every direct attempt must fail or be neutralised
+      by the database.
 - [ ] Live snapshot, before applying anything live: record the
       current `blog_posts` schema (columns and constraints), every
       RLS policy on `blog_posts` (query in the migration header),
@@ -83,23 +86,34 @@ record of what was replaced.
 The migration also runs a preflight and aborts, changing no rows, if
 existing data cannot satisfy the new rules: duplicate, null or
 malformed slugs; unknown or null statuses; non-array `faq` or
-`reference_links`; tags/FAQ/reference items outside the app caps; URL
-fields that are not `https://` or site-relative (`/path`, never
-`//host`, never with credentials such as `user:pass@host`); a
-BlockNote `body` with unknown block types or props, or a link,
-image, video, audio or file URL that breaks the same URL rule; or a
-`body` over 1 MiB. It never silently demotes a status
+`reference_links`; tags/FAQ/reference items outside the app caps;
+text fields over the app caps; URL fields that are not `https://`
+with a public host or site-relative (`/path`, never `//host`, never
+with credentials such as `user:pass@host`, never a private,
+loopback, link-local, localhost or intranet destination in any IP
+encoding); a BlockNote `body` outside the editor shape (unknown
+block types or props, malformed inline or table content, excess
+depth or count) or with a link, image, video, audio or file URL
+that breaks the same URL rule; a `body` over 1 MiB; or a stored
+version snapshot outside the strict editor shape. It never silently demotes a status
 or wipes a field. Fix the listed rows by hand and re-run. A content
 validation trigger then enforces the same rules on every write,
 including direct PostgREST and service-role writes, so other writers
 (the blog project, jobs) must use lowercase hyphenated slugs and
-`https://` or site-relative URLs too. `http:`, `javascript:` and
-`data:` links are rejected in the app and in the database, including
-link hrefs and image/video/audio/file URLs inside the article body:
-the app validator (`validateBlogBlocks`) allows only the BlockNote
-default block types and props, with bounded depth and count, and the
-database trigger (`blog_body_blocks_are_valid`) is the backstop for
-writes that bypass the app. Legacy plain-text bodies without the
+`https://` (public host) or site-relative URLs too. `http:`,
+`javascript:` and `data:` links are rejected in the app and in the
+database, including link hrefs and image/video/audio/file URLs
+inside the article body, and so are private destinations
+(`localhost`, `*.local`/`*.internal`, private/loopback/link-local IP
+literals including short, integer, hex and IPv4-mapped forms), so a
+stored cover, OG, canonical or media URL cannot point a reader or
+fetcher at a private network. A public hostname that resolves
+privately (DNS rebinding) cannot be caught by a string rule; anything
+fetching these URLs server-side must resolve and pin-check. The app
+validator (`validateBlogBlocks`) allows only the BlockNote default
+block types and props, with bounded depth and count, and the
+database validator (`blog_blocks_are_valid`) is a structural mirror
+of it, not a generic JSON walk, for writes that bypass the app. Legacy plain-text bodies without the
 `blocknote:v1` prefix are left alone, as the blog renders them as
 paragraphs.
 
@@ -119,7 +133,7 @@ No new role was invented. The existing roles map onto editorial roles:
 | Permanently delete (from Trash only) | No | Yes |
 | Clone (as Draft), preview | Yes | Yes |
 | Export CSV/JSON | No | Yes |
-| Set publish date, view counter | No | Publish date yes; counter is system-only |
+| Set publish date, view counter, `created_at`, post id | No | Publish date yes; counter, `created_at` and id are system-only for every role |
 
 Operational impact: an `admin` who could publish before this change can
 no longer publish. Anyone who must publish needs `super_admin`. Check
@@ -129,8 +143,10 @@ Enforcement is three layers deep: server actions
 (`src/actions/blog.ts`, matrix in `src/lib/blog-admin.ts`), RLS
 policies, and the `blog_posts_workflow_guard` trigger, because an RLS
 UPDATE policy cannot see the OLD row and therefore cannot police
-transitions. The trigger also stops an Editor changing `published_at`
-or `views_count`. Service-role and SQL-editor writes bypass the
+transitions. The trigger also pins `id`, `created_at` and
+`views_count` on every authenticated update (and server-generates
+them on insert), stops an Editor changing `published_at`, and
+server-sets `trashed_at`. Service-role and SQL-editor writes bypass the
 workflow guard (no JWT subject); those paths do their own
 authorisation. They do not bypass the content validation trigger
 (slug format, URL rule, tag/FAQ/reference caps, 1 MiB body cap).
@@ -190,6 +206,15 @@ A scheduled post never appears early: public RLS requires
 `status = 'published'`. If none of the three paths runs, a due post
 stays hidden until one does, so set up path 1 or 2 for real scheduling.
 
+Promotion revalidates each due post at publish time: every row is
+promoted in its own subtransaction, so the content-validation trigger
+runs against the row as stored then, not as it was when scheduled. A
+post that no longer validates stays scheduled and is reported in a
+database `NOTICE` with its id and reason; it neither goes live
+unchecked nor blocks promotion of the other due posts. Publishing by
+hand (Save or a list transition) revalidates the same way, because
+the trigger runs on every update.
+
 ## Autosave and versions
 
 - Local: form and article blocks are written to `localStorage`
@@ -205,7 +230,8 @@ stays hidden until one does, so set up path 1 or 2 for real scheduling.
   change a live article. Each snapshot is capped at 1 MiB in the app
   and in the database, inserts require Editor/Publisher with
   `created_by` equal to the caller, and a database prune trigger keeps
-  only the latest 50 versions per post. Version `id` and `created_at`
+  the latest 50 versions per post plus the latest 20 non-autosave
+  versions. Version `id` and `created_at`
   are server-generated: authenticated clients cannot supply them
   (column-level INSERT grant), a guard trigger forces `now()` for any
   other writer, and pruning orders by the generated identity sequence
@@ -213,8 +239,18 @@ stays hidden until one does, so set up path 1 or 2 for real scheduling.
   direct PostgREST insert dated year 9999 therefore cannot poison the
   history and prune out legitimate versions. Versions are immutable:
   there is no UPDATE grant or policy, and the guard trigger rejects
-  updates. Snapshot blocks and URL fields are validated by the same
-  guard trigger, so a version cannot store an unsafe link either.
+  updates. The whole snapshot is validated strictly by the same guard
+  trigger (`blog_snapshot_is_valid`, mirrored by
+  `validateBlogSnapshot` in the app, which also re-checks on
+  restore): exactly the 29 editor fields, per-field type and length
+  caps, the URL rule on every link field, strict tags/FAQ/references,
+  and a fully validated BlockNote body. The list title/status are
+  pinned from the snapshot, never taken from the client. Version
+  inserts are rate-limited in the database for authenticated writers:
+  at most one per post per user every 10 seconds (the editor
+  autosaves every 30) and 240 per user per hour, whatever source
+  label the client claims, serialised per post with an advisory lock
+  so concurrent inserts cannot race the check or the prune.
   Versions can be restored into the editor; saving then
   applies them. A Publisher can read every version; an Editor can read
   their own versions plus versions of Draft, In review and Archived
@@ -247,19 +283,35 @@ returns the extended fields so the blog can render previews faithfully.
 ## Slug redirects
 
 Changing a saved post's slug records `old_slug -> new_slug` in
-`blog_slug_redirects`, flattens this post's chains that pointed at the
-old slug, and clears a redirect that starts at the new slug. Creating
-or cloning a post also clears a redirect starting at its slug. If a
-stale redirect cannot be cleared, no rename redirect is recorded, to
-avoid a possible cycle, and the editor is warned. RLS only allows
-creating a redirect as yourself, to a target post that exists (matching
-`post_id` when given), and never from a slug a post currently owns;
-updating or deleting is limited to the creator or a Publisher. A
-database trigger also rejects any redirect that would close a cycle.
+`blog_slug_redirects`. The row is written only by a database trigger
+(`blog_posts_record_slug_redirect`) in the same transaction as the
+slug change: it clears a redirect starting at the claimed slug,
+flattens every chain that pointed at the old slug onto the new slug,
+then upserts the rename. Authenticated clients have no INSERT,
+UPDATE or DELETE grant or policy on the table, so neither an Editor
+nor a Publisher can fabricate, retarget or delete a redirect through
+direct PostgREST calls; the only way to create one is to actually
+rename a post. The app pre-checks slug claims and verifies the
+recorded row after a rename, warning if it is missing (for example
+before the migration is applied).
 
-Public read is limited to redirects whose target is published and due,
-so a redirect to a draft cannot leak its slug. The blog can answer an
-unknown slug with a 301 in that case:
+An Editor may not claim a slug another post's redirect starts from,
+by creating a post with it or renaming onto it, because that would
+shadow or destroy a live redirect; the database guard rejects it and
+the app explains. A Publisher may claim it, and the trigger then
+removes the stale redirect. Renaming a post back to its own former
+slug is always allowed. Clone slugs are chosen to avoid redirect
+slugs as well. A database guard also rejects any redirect that would
+close a cycle and pins redirect `id`/`created_at`/`created_by`.
+
+Public read follows the whole chain: a redirect is visible to anon
+only when following it (bounded, cycle-safe) reaches a published, due
+post, so the first hop of a chain `A -> B -> C` is visible and
+resolves, while a redirect to a draft or scheduled post stays
+invisible and cannot leak its slug. Chains are also flattened on
+rename and by a backfill in the migration, so in practice every row
+points straight at the current slug. The blog can answer an unknown
+slug with a 301 in that case:
 
 ```sql
 select new_slug from blog_slug_redirects where old_slug = $1;

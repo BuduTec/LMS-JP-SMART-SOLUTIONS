@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 // @ts-expect-error Node type stripping needs the explicit .ts extension.
-import { isValidBlogUrl, previewSaveStatus, validateBlogBlocks } from './blog-admin.ts';
+import { isValidBlogUrl, previewSaveStatus, validateBlogBlocks, validateBlogSnapshot } from './blog-admin.ts';
 
 /**
  * Run with: node --test src/lib/blog-admin.test.ts
@@ -31,6 +31,100 @@ test('blog URL rule accepts https and site-relative, rejects unsafe URLs', () =>
     'example.com/no-scheme',
   ]) {
     assert.equal(isValidBlogUrl(bad), false, bad);
+  }
+});
+
+test('blog URL rule rejects private and reserved https destinations', () => {
+  for (const good of [
+    'https://8.8.8.8/dns',
+    'https://[2606:4700:4700::1111]/dns',
+    'https://blog.jpsmartsolutions.com/post',
+  ]) {
+    assert.equal(isValidBlogUrl(good), true, good);
+  }
+  for (const bad of [
+    'https://localhost/admin',
+    'https://localhost./admin',
+    'https://app.localhost/admin',
+    'https://printer.local/',
+    'https://db.internal/',
+    'https://intranet/',
+    'https://127.0.0.1/admin',
+    'https://127.1/admin',
+    'https://2130706433/admin',
+    'https://0x7f000001/admin',
+    'https://0177.0.0.1/admin',
+    'https://10.0.0.5/',
+    'https://172.16.0.1/',
+    'https://192.168.1.1/',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://100.64.0.1/',
+    'https://0.0.0.0/',
+    'https://[::1]/',
+    'https://[fe80::1]/',
+    'https://[fd00::1]/',
+    'https://[::ffff:127.0.0.1]/',
+    'https://[::ffff:7f00:1]/',
+    'https://example.com:0/',
+    'https://example.com:99999/',
+    'https://-bad-.example.com/',
+    'https://bad_host.example.com/',
+  ]) {
+    assert.equal(isValidBlogUrl(bad), false, bad);
+  }
+});
+
+test('version snapshot validation is strict about shape and fields', () => {
+  const snapshot = {
+    title: 'Post',
+    slug: 'post',
+    excerpt: 'Excerpt',
+    category: 'General',
+    author: 'JP Smart Solutions Ltd',
+    cover_image: 'https://cdn.example.com/cover.png',
+    cover_alt: '',
+    seo_title: '',
+    seo_description: '',
+    status: 'draft',
+    published_at: null,
+    tags: ['etap'],
+    series: '',
+    series_order: null,
+    faq: [{ question: 'Q?', answer: 'A.' }],
+    reference_links: [{ label: 'Guide', url: 'https://example.com/guide' }],
+    cta_label: '',
+    cta_url: '',
+    author_title: '',
+    author_bio: '',
+    author_avatar_url: '',
+    author_url: '',
+    focus_keyword: '',
+    canonical_url: '',
+    noindex: false,
+    og_title: '',
+    og_description: '',
+    og_image_url: '',
+    blocks: [{ type: 'paragraph', content: text('Hello'), children: [] }],
+  };
+  assert.equal(validateBlogSnapshot(snapshot), null);
+  const bad: unknown[] = [
+    { ...snapshot, extra: 'field' },
+    { ...snapshot, title: 42 },
+    { ...snapshot, title: 'x'.repeat(301) },
+    { ...snapshot, slug: 'Not A Slug' },
+    { ...snapshot, status: 'live' },
+    { ...snapshot, published_at: 'not a date' },
+    { ...snapshot, noindex: 'yes' },
+    { ...snapshot, series_order: -1 },
+    { ...snapshot, tags: ['ok', ''] },
+    { ...snapshot, faq: [{ question: 'Q?', answer: 'A.', onclick: 'x' }] },
+    { ...snapshot, reference_links: [{ label: 'x', url: 'https://127.0.0.1/' }] },
+    { ...snapshot, cover_image: 'https://169.254.169.254/' },
+    { ...snapshot, blocks: [{ type: 'paragraph', content: { evil: true } }] },
+    Object.fromEntries(Object.entries(snapshot).filter(([key]) => key !== 'blocks')),
+  ];
+  for (const value of bad) {
+    assert.notEqual(validateBlogSnapshot(value), null, JSON.stringify(value).slice(0, 120));
   }
 });
 
@@ -218,6 +312,18 @@ test('unsafe block URLs and types are rejected', () => {
         children: [],
       },
     ],
+    // Shape violations the database validator must also reject.
+    ['just a string'],
+    [42],
+    [{ type: 'paragraph', content: { type: 'text', text: 'x' }, children: [] }],
+    [{ type: 'paragraph', content: [{ type: 'text', styles: {} }], children: [] }],
+    [{ type: 'paragraph', content: [{ type: 'link', href: 'https://example.com', content: [{ type: 'link', href: 'https://example.com', content: text('x') }] }], children: [] }],
+    [{ type: 'image', props: { url: 'https://example.com/x.png' }, content: text('x'), children: [] }],
+    [{ type: 'heading', props: { level: 2, url: 'https://example.com' }, content: text('x'), children: [] }],
+    [{ type: 'table', content: { type: 'tableContent', rows: ['nope'] }, children: [] }],
+    [{ type: 'table', content: { type: 'tableContent', columnWidths: ['wide'], rows: [] }, children: [] }],
+    [{ type: 'table', content: { type: 'tableContent', rows: [{ cells: [{ type: 'tableCell', props: { colspan: 0 }, content: text('x') }] }] }, children: [] }],
+    [{ type: 'paragraph', content: text('x'), children: 'nope' }],
     // Invalid prop values.
     [{ type: 'heading', props: { level: 99 }, content: text('x'), children: [] }],
     [{ type: 'paragraph', props: { textColor: 'expression(alert(1))' }, content: text('x'), children: [] }],

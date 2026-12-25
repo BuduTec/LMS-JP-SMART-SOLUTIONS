@@ -163,12 +163,101 @@ export function isMissingBlogSchemaError(
  * OG, references). Mirrors blog_url_is_valid() in migration
  * 20261225000001_blog_admin_workflow.sql, whose trigger rejects anything
  * else even through direct PostgREST writes: an https:// URL with a
- * host, or a site-relative path with a single leading slash. Rejects
- * http:, javascript:, data:, protocol-relative //host, credentials
- * (user:pass@host), backslashes, whitespace and control characters.
+ * public host, or a site-relative path with a single leading slash.
+ * Rejects http:, javascript:, data:, protocol-relative //host,
+ * credentials (user:pass@host), backslashes, whitespace, control
+ * characters, and private/reserved destinations (localhost, *.local /
+ * *.internal and friends, single-label intranet names, and
+ * private/loopback/link-local/reserved IP literals in dotted, short,
+ * integer, hex or IPv6 form) so a stored cover/OG/canonical/media URL
+ * can never point a reader, crawler or server-side fetcher at a
+ * private network. A public hostname that resolves privately (DNS
+ * rebinding) cannot be detected by a string rule; anything that
+ * fetches these URLs server-side must still resolve and pin-check.
  * Empty means "not set". The same rule covers link hrefs and
  * image/video/audio/file URLs inside the article body.
  */
+const BLOG_PRIVATE_HOST_SUFFIXES = [
+  'localhost',
+  'local',
+  'internal',
+  'intranet',
+  'home',
+  'lan',
+  'corp',
+  'onion',
+] as const;
+
+function isPublicIpv4(parts: number[]): boolean {
+  const [a, b, c] = parts;
+  if (parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  if (a === 0 || a === 10 || a === 127) return false; // this-host, private, loopback
+  if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT shared space
+  if (a === 169 && b === 254) return false; // link-local (cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return false; // private
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false; // IETF special, TEST-NET-1
+  if (a === 192 && b === 88 && c === 99) return false; // 6to4 relay (deprecated)
+  if (a === 192 && b === 168) return false; // private
+  if (a === 198 && (b === 18 || b === 19)) return false; // benchmarking
+  if (a === 198 && b === 51 && c === 100) return false; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return false; // TEST-NET-3
+  if (a >= 224) return false; // multicast + reserved + broadcast
+  return true;
+}
+
+function isPublicBlogHost(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().replace(/\.$/, '');
+  if (!host || host.length > 253) return false;
+
+  if (host.startsWith('[')) {
+    // IPv6 literal. Zone ids and anything non-hex/colon/dot is out.
+    if (!host.endsWith(']')) return false;
+    const inner = host.slice(1, -1);
+    if (!/^[0-9a-f:.]+$/.test(inner) || !inner.includes(':')) return false;
+    if (inner === '::' || inner === '::1') return false;
+    const firstHextet = inner.startsWith('::') ? 0 : parseInt(inner.split(':')[0], 16);
+    if (Number.isNaN(firstHextet)) return false;
+    if ((firstHextet & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
+    if ((firstHextet & 0xfe00) === 0xfc00) return false; // fc00::/7 unique-local
+    if ((firstHextet & 0xff00) === 0xff00) return false; // multicast
+    if (inner.startsWith('2001:db8:') || inner === '2001:db8::') return false;
+    // IPv4-mapped / NAT64-embedded addresses inherit the IPv4 rule.
+    const mapped = inner.match(/^(?:::ffff:|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return isPublicIpv4(mapped[1].split('.').map(Number));
+    const mappedHex = inner.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPublicIpv4([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff]);
+    }
+    if (inner.startsWith('::ffff:') || inner.startsWith('64:ff9b:')) return false;
+    return true;
+  }
+
+  if (host.includes(':') || host.includes('@') || host.includes('_')) return false;
+  const labels = host.split('.');
+  // Numeric forms (127.1, 2130706433, 0x7f000001, 0177.0.0.1) are IP
+  // encodings browsers resolve; only a canonical public dotted quad is
+  // accepted, everything else numeric-looking is rejected outright.
+  const numericLabel = /^(?:0x[0-9a-f]+|\d+)$/;
+  if (labels.every((label) => numericLabel.test(label))) {
+    if (labels.length !== 4) return false;
+    if (labels.some((label) => label.startsWith('0x') || (label.length > 1 && label.startsWith('0')))) {
+      return false;
+    }
+    return isPublicIpv4(labels.map(Number));
+  }
+  if (labels.length < 2) return false; // single-label intranet name
+  if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    return false;
+  }
+  const suffix = labels[labels.length - 1];
+  if (/^\d+$/.test(suffix)) return false;
+  if ((BLOG_PRIVATE_HOST_SUFFIXES as readonly string[]).includes(suffix)) return false;
+  if (host === 'localhost') return false;
+  return true;
+}
+
 export function isValidBlogUrl(value: string): boolean {
   if (!value) return true;
   if (value.length > 1000) return false;
@@ -177,11 +266,14 @@ export function isValidBlogUrl(value: string): boolean {
   // part may not contain "@", so a stored link can never carry a secret
   // or disguise its real destination.
   if (/[\s\u0000-\u001f\u007f\\<>"]/.test(value)) return false;
-  return (
-    /^https:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?(?:[/?#].*)?$/.test(
-      value
-    ) || /^\/([^/].*)?$/.test(value)
-  );
+  if (/^\/([^/].*)?$/.test(value)) return true;
+  const match = value.match(/^https:\/\/(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?(?:[/?#].*)?$/);
+  if (!match) return false;
+  if (match[2] !== undefined) {
+    const port = Number(match[2]);
+    if (port < 1 || port > 65535) return false;
+  }
+  return isPublicBlogHost(match[1]);
 }
 
 /**
@@ -651,6 +743,175 @@ export function parseReferences(value: unknown): BlogReference[] {
       };
     })
     .filter((item) => item.label && item.url && isValidBlogUrl(item.url));
+}
+
+/**
+ * Strict shape check for a stored version snapshot, mirroring
+ * blog_snapshot_is_valid() in the migration. The database guard rejects
+ * anything else on insert (including direct PostgREST writes), and the
+ * server action re-checks on restore, so a snapshot written before a
+ * rule tightened, or by a service-role writer, is never handed to the
+ * editor unchecked. Exact key set, per-field type and length caps
+ * (the same caps saveBlogPost applies), URL rule on every link field,
+ * strict tags/FAQ/references, and a fully validated BlockNote body.
+ * Returns an error message, or null when valid.
+ */
+const BLOG_SNAPSHOT_STRING_CAPS: Record<string, number> = {
+  title: 300,
+  excerpt: 600,
+  category: 120,
+  author: 160,
+  cover_alt: 300,
+  seo_title: 300,
+  seo_description: 600,
+  series: 160,
+  cta_label: 120,
+  author_title: 160,
+  author_bio: 1000,
+  focus_keyword: 120,
+  og_title: 300,
+  og_description: 600,
+};
+
+const BLOG_SNAPSHOT_URL_FIELDS = [
+  'cover_image',
+  'cta_url',
+  'author_avatar_url',
+  'author_url',
+  'canonical_url',
+  'og_image_url',
+] as const;
+
+export const BLOG_SNAPSHOT_KEYS = [
+  'title',
+  'slug',
+  'excerpt',
+  'category',
+  'author',
+  'cover_image',
+  'cover_alt',
+  'seo_title',
+  'seo_description',
+  'status',
+  'published_at',
+  'tags',
+  'series',
+  'series_order',
+  'faq',
+  'reference_links',
+  'cta_label',
+  'cta_url',
+  'author_title',
+  'author_bio',
+  'author_avatar_url',
+  'author_url',
+  'focus_keyword',
+  'canonical_url',
+  'noindex',
+  'og_title',
+  'og_description',
+  'og_image_url',
+  'blocks',
+] as const;
+
+export function validateBlogSnapshot(value: unknown): string | null {
+  if (!isPlainRecord(value)) return 'Version snapshot is not an object.';
+  const keys = Object.keys(value);
+  if (
+    keys.length !== BLOG_SNAPSHOT_KEYS.length ||
+    !hasOnlyKeys(value, BLOG_SNAPSHOT_KEYS)
+  ) {
+    return 'Version snapshot has missing or unsupported fields.';
+  }
+  for (const [field, cap] of Object.entries(BLOG_SNAPSHOT_STRING_CAPS)) {
+    if (!isCleanShortString(value[field], cap)) {
+      return `Version snapshot field "${field}" is invalid.`;
+    }
+  }
+  for (const field of BLOG_SNAPSHOT_URL_FIELDS) {
+    const url = value[field];
+    if (typeof url !== 'string' || url.length > 1000 || !isValidBlogUrl(url)) {
+      return `Version snapshot field "${field}" must be empty, an https:// URL with a public host, or a site-relative path.`;
+    }
+  }
+  const slug = value.slug;
+  if (
+    typeof slug !== 'string' ||
+    (slug !== '' && (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) || slug.length > 200))
+  ) {
+    return 'Version snapshot slug is invalid.';
+  }
+  if (!isBlogStatus(value.status)) return 'Version snapshot status is invalid.';
+  const publishedAt = value.published_at;
+  if (
+    publishedAt !== null &&
+    (typeof publishedAt !== 'string' ||
+      publishedAt.length > 40 ||
+      Number.isNaN(new Date(publishedAt).getTime()))
+  ) {
+    return 'Version snapshot publish date is invalid.';
+  }
+  if (typeof value.noindex !== 'boolean') return 'Version snapshot noindex is invalid.';
+  const seriesOrder = value.series_order;
+  if (
+    seriesOrder !== null &&
+    (!Number.isInteger(seriesOrder) ||
+      (seriesOrder as number) < 0 ||
+      (seriesOrder as number) > 100_000)
+  ) {
+    return 'Version snapshot series order is invalid.';
+  }
+  const tags = value.tags;
+  if (
+    !Array.isArray(tags) ||
+    tags.length > 20 ||
+    tags.some(
+      (tag) =>
+        typeof tag !== 'string' ||
+        tag.length < 1 ||
+        tag.length > 60 ||
+        /[\u0000-\u001f\u007f]/.test(tag)
+    )
+  ) {
+    return 'Version snapshot tags are invalid.';
+  }
+  const faq = value.faq;
+  if (
+    !Array.isArray(faq) ||
+    faq.length > 30 ||
+    faq.some(
+      (item) =>
+        !isPlainRecord(item) ||
+        !hasOnlyKeys(item, ['question', 'answer']) ||
+        typeof item.question !== 'string' ||
+        item.question.trim().length < 1 ||
+        item.question.trim().length > 300 ||
+        typeof item.answer !== 'string' ||
+        item.answer.trim().length < 1 ||
+        item.answer.trim().length > 2000
+    )
+  ) {
+    return 'Version snapshot FAQ is invalid.';
+  }
+  const references = value.reference_links;
+  if (
+    !Array.isArray(references) ||
+    references.length > 50 ||
+    references.some(
+      (item) =>
+        !isPlainRecord(item) ||
+        !hasOnlyKeys(item, ['label', 'url']) ||
+        typeof item.label !== 'string' ||
+        item.label.trim().length < 1 ||
+        item.label.trim().length > 300 ||
+        typeof item.url !== 'string' ||
+        !item.url ||
+        !isValidBlogUrl(item.url)
+    )
+  ) {
+    return 'Version snapshot references are invalid.';
+  }
+  return validateBlogBlocks(value.blocks);
 }
 
 /* ------------------------------------------------------------------ */
